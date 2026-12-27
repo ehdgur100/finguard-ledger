@@ -158,6 +158,104 @@ def test_postgres_row_lock_double_spend_and_deadlock_free() -> None:
         eng.dispose()
 
 
+class _MixedDecisionFds:
+    """송금액 끝자리로 APPROVE와 HOLD를 섞어 2단계 잠금 경합을 재현하는 FDS 스텁."""
+
+    def evaluate(self, db, *, sender_account, receiver_account, amount_minor, simulated_hour=None):
+        is_hold = (amount_minor % 2000) == 1000
+        return FdsEvaluation(
+            final_score=65 if is_hold else 15,
+            rule_score=65 if is_hold else 15,
+            ml_score=15,
+            decision="HOLD" if is_hold else "APPROVE",
+            reason_codes=["HIGH_SINGLE_AMOUNT"] if is_hold else [],
+            feature_snapshot={"amount_minor": amount_minor},
+        )
+
+
+@pytest.mark.skipif(not _pg_available(), reason="PostgreSQL 16 컨테이너가 실행 중이지 않습니다.")
+def test_postgres_two_phase_hold_and_resolve_deadlock_free() -> None:
+    from app.ledger.service import resolve_fraud_case
+    from app.models import FraudCase
+    from sqlalchemy import select
+
+    eng = create_db_engine(PG_URL)
+    sf = create_session_factory(eng)
+    try:
+        _reset_pg_tables(eng)
+        acc_ids = [f"PG-U{i:02d}" for i in range(8)]
+        with sf() as db:
+            db.add(Account(id=SYSTEM_FUNDING_ACCOUNT_ID, owner_name="시스템 자금원", account_type="SYSTEM_FUNDING", balance_minor=0, version=0, status="ACTIVE"))
+            db.add(Account(id=SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID, owner_name="시스템 보류 계좌", account_type="SUSPENSE_HOLD", balance_minor=0, version=0, status="ACTIVE"))
+            for aid in acc_ids:
+                db.add(Account(id=aid, owner_name=f"테스트 {aid}", account_type="USER", balance_minor=0, version=0, status="ACTIVE"))
+            db.commit()
+            get_or_create_fds_config(db)
+            for aid in acc_ids:
+                deposit(db, account_id=aid, amount_minor=2_000_000, idempotency_key=f"tp-dep-{aid}", use_process_locks=False)
+
+        fds = _MixedDecisionFds()
+
+        def _send(idx: int) -> str | None:
+            s_id = acc_ids[idx % len(acc_ids)]
+            r_id = acc_ids[(idx + 3) % len(acc_ids)]
+            amt = 11_000 if idx % 2 == 0 else 10_000
+            with sf() as db:
+                res = execute_transfer(
+                    db,
+                    sender_account_id=s_id,
+                    receiver_account_id=r_id,
+                    amount_minor=amt,
+                    idempotency_key=f"tp-tx-{idx}",
+                    fds_engine=fds,
+                    use_process_locks=False,
+                )
+                return res.fraud_case.id if res.fraud_case is not None else None
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            case_ids = [cid for cid in pool.map(_send, range(48)) if cid is not None]
+
+        assert len(case_ids) == 24
+
+        # HOLD 심사 처리와 일반 APPROVE 송금을 동시에 섞어 교착 상태 없이 정산 대사가 맞는지 확인
+        def _mixed_op(idx: int) -> None:
+            if idx < len(case_ids):
+                action = "APPROVE" if idx % 2 == 0 else "REJECT"
+                with sf() as db:
+                    resolve_fraud_case(
+                        db,
+                        case_id=case_ids[idx],
+                        action=action,
+                        reviewer="RISK_TEST",
+                        note="동시성 테스트",
+                        use_process_locks=False,
+                    )
+            else:
+                s_id = acc_ids[idx % len(acc_ids)]
+                r_id = acc_ids[(idx + 1) % len(acc_ids)]
+                with sf() as db:
+                    execute_transfer(
+                        db,
+                        sender_account_id=s_id,
+                        receiver_account_id=r_id,
+                        amount_minor=10_000,
+                        idempotency_key=f"tp-post-{idx}",
+                        fds_engine=fds,
+                        use_process_locks=False,
+                    )
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            list(pool.map(_mixed_op, range(48)))
+
+        with sf() as db:
+            open_cases = db.scalars(select(FraudCase).where(FraudCase.status == "OPEN")).all()
+            assert len(open_cases) == 0
+            recon = run_reconciliation(db, write_audit=False)
+            assert recon.is_balanced, recon.discrepancies
+    finally:
+        eng.dispose()
+
+
 @pytest.mark.skipif(not _redis_available(), reason="Redis 7 컨테이너가 실행 중이지 않습니다.")
 def test_redis_feature_store_sliding_window_accuracy() -> None:
     prefix = f"finguard_test_{uuid.uuid4().hex[:6]}"

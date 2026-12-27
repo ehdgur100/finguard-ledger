@@ -365,8 +365,8 @@ def benchmark_db_concurrency() -> dict[str, Any]:
             "postgres16_select_for_update": pg_mp,
         },
         "notes": (
-            "execute_transfer는 평가 시점에 보류 여부를 알 수 없어 SYS-SUSPENSE-HOLD 행 잠금을 함께 획득하므로, "
-            "PostgreSQL에서도 다중 스레드 경합 시 SYS-SUSPENSE-HOLD가 직렬화 병목으로 작용합니다."
+            "2단계 계층 잠금(사용자 계좌 rank 0 -> 시스템 보류 계정 rank 1) 적용 후 재측정. "
+            "APPROVE 경로는 SYS-SUSPENSE-HOLD 잠금을 획득하지 않아 서로 다른 사용자 계좌 쌍이 병렬 처리됩니다."
         ),
     }
 

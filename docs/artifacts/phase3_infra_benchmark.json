@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-27T19:56:39.861725Z",
+  "generated_at_utc": "2026-12-27T20:38:02.703483Z",
   "environment": {
     "postgres_url": "127.0.0.1:5432/finguard",
     "redis_url": "redis://127.0.0.1:6379/0",
@@ -23,14 +23,14 @@
         "succeeded": 160,
         "failed": 0,
         "errors": {},
-        "elapsed_sec": 1.4599,
-        "tps": 109.6,
+        "elapsed_sec": 1.4929,
+        "tps": 107.18,
         "latency_ms": {
-          "mean": 9.068,
-          "p50": 8.178,
-          "p95": 12.472,
-          "p99": 19.027,
-          "max": 20.739
+          "mean": 9.266,
+          "p50": 8.112,
+          "p95": 13.024,
+          "p99": 23.2,
+          "max": 43.011
         },
         "is_balanced": true
       },
@@ -40,14 +40,14 @@
         "succeeded": 160,
         "failed": 0,
         "errors": {},
-        "elapsed_sec": 1.5454,
-        "tps": 103.54,
+        "elapsed_sec": 2.0069,
+        "tps": 79.72,
         "latency_ms": {
-          "mean": 75.338,
-          "p50": 66.034,
-          "p95": 135.6,
-          "p99": 191.961,
-          "max": 220.794
+          "mean": 96.922,
+          "p50": 68.746,
+          "p95": 315.894,
+          "p99": 372.315,
+          "max": 424.94
         },
         "is_balanced": true
       },
@@ -57,14 +57,14 @@
         "succeeded": 160,
         "failed": 0,
         "errors": {},
-        "elapsed_sec": 1.4853,
-        "tps": 107.72,
+        "elapsed_sec": 2.0193,
+        "tps": 79.24,
         "latency_ms": {
-          "mean": 141.107,
-          "p50": 105.82,
-          "p95": 365.81,
-          "p99": 430.628,
-          "max": 508.692
+          "mean": 193.466,
+          "p50": 113.96,
+          "p95": 626.747,
+          "p99": 877.139,
+          "max": 965.173
         },
         "is_balanced": true
       }
@@ -76,14 +76,14 @@
         "succeeded": 160,
         "failed": 0,
         "errors": {},
-        "elapsed_sec": 3.0393,
-        "tps": 52.64,
+        "elapsed_sec": 3.1835,
+        "tps": 50.26,
         "latency_ms": {
-          "mean": 18.94,
-          "p50": 18.04,
-          "p95": 20.711,
-          "p99": 51.467,
-          "max": 89.88
+          "mean": 19.835,
+          "p50": 18.907,
+          "p95": 21.851,
+          "p99": 36.026,
+          "max": 103.804
         },
         "is_balanced": true
       },
@@ -93,14 +93,14 @@
         "succeeded": 160,
         "failed": 0,
         "errors": {},
-        "elapsed_sec": 2.9859,
-        "tps": 53.58,
+        "elapsed_sec": 2.1492,
+        "tps": 74.45,
         "latency_ms": {
-          "mean": 145.935,
-          "p50": 135.802,
-          "p95": 255.227,
-          "p99": 300.298,
-          "max": 327.647
+          "mean": 105.848,
+          "p50": 96.759,
+          "p95": 176.263,
+          "p99": 217.613,
+          "max": 243.61
         },
         "is_balanced": true
       },
@@ -110,14 +110,14 @@
         "succeeded": 160,
         "failed": 0,
         "errors": {},
-        "elapsed_sec": 3.3386,
-        "tps": 47.92,
+        "elapsed_sec": 2.3404,
+        "tps": 68.36,
         "latency_ms": {
-          "mean": 317.27,
-          "p50": 258.406,
-          "p95": 802.938,
-          "p99": 925.918,
-          "max": 1217.503
+          "mean": 222.672,
+          "p50": 188.869,
+          "p95": 525.736,
+          "p99": 659.913,
+          "max": 772.99
         },
         "is_balanced": true
       }
@@ -131,7 +131,7 @@
           "SUCCEEDED": 1,
           "INSUFFICIENT_FUNDS": 11
         },
-        "elapsed_sec": 2.4605,
+        "elapsed_sec": 2.5767,
         "hot_account_balance_minor": 0,
         "dst_account_balance_minor": 100000,
         "negative_balance_occurred": false,
@@ -145,14 +145,14 @@
           "SUCCEEDED": 1,
           "INSUFFICIENT_FUNDS": 11
         },
-        "elapsed_sec": 2.0463,
+        "elapsed_sec": 2.3422,
         "hot_account_balance_minor": 0,
         "dst_account_balance_minor": 100000,
         "negative_balance_occurred": false,
         "is_balanced": true
       }
     },
-    "notes": "execute_transfer는 평가 시점에 보류 여부를 알 수 없어 SYS-SUSPENSE-HOLD 행 잠금을 함께 획득하므로, PostgreSQL에서도 다중 스레드 경합 시 SYS-SUSPENSE-HOLD가 직렬화 병목으로 작용합니다."
+    "notes": "2단계 계층 잠금(사용자 계좌 rank 0 -> 시스템 보류 계정 rank 1) 적용 후 재측정. APPROVE 경로는 SYS-SUSPENSE-HOLD 잠금을 획득하지 않아 서로 다른 사용자 계좌 쌍이 병렬 처리됩니다."
   },
   "feature_lookup": {
     "workload": {
@@ -162,29 +162,29 @@
       "lookups": 1000
     },
     "postgres_sql_window": {
-      "elapsed_sec": 3.1598,
-      "lookups_per_sec": 316.48,
+      "elapsed_sec": 3.1716,
+      "lookups_per_sec": 315.29,
       "latency_ms": {
-        "mean": 3.158,
-        "p50": 3.045,
-        "p95": 3.708,
-        "p99": 4.121,
-        "max": 79.596
+        "mean": 3.17,
+        "p50": 3.154,
+        "p95": 3.649,
+        "p99": 3.985,
+        "max": 4.528
       }
     },
     "redis7_pipeline": {
-      "elapsed_sec": 0.2933,
-      "lookups_per_sec": 3410.03,
+      "elapsed_sec": 0.3013,
+      "lookups_per_sec": 3319.35,
       "latency_ms": {
-        "mean": 0.292,
-        "p50": 0.244,
-        "p95": 0.514,
-        "p99": 0.866,
-        "max": 1.972
+        "mean": 0.3,
+        "p50": 0.249,
+        "p95": 0.608,
+        "p99": 0.816,
+        "max": 3.456
       }
     },
-    "speedup_p50": 12.48,
-    "speedup_p99": 4.76,
+    "speedup_p50": 12.67,
+    "speedup_p99": 4.88,
     "parity_exact_matches": 1000,
     "parity_mismatches": 0
   },
@@ -195,42 +195,42 @@
       "partitions": 3
     },
     "sync_inline": {
-      "elapsed_sec": 3.6623,
-      "tps": 81.92,
+      "elapsed_sec": 3.6687,
+      "tps": 81.77,
       "caller_latency_ms": {
-        "mean": 12.202,
-        "p50": 12.203,
-        "p95": 12.255,
-        "p99": 12.28,
-        "max": 12.598
+        "mean": 12.221,
+        "p50": 12.225,
+        "p95": 12.285,
+        "p99": 12.309,
+        "max": 12.328
       }
     },
     "redpanda_async": {
       "warmup_ready": true,
-      "caller_elapsed_sec": 0.0041,
-      "caller_tps": 73048.94,
-      "flush_ms": 1.781,
+      "caller_elapsed_sec": 0.0045,
+      "caller_tps": 66332.63,
+      "flush_ms": 2.451,
       "unflushed_count": 0,
       "caller_latency_ms": {
-        "mean": 0.008,
-        "p50": 0.006,
-        "p95": 0.01,
-        "p99": 0.025,
-        "max": 0.178
+        "mean": 0.007,
+        "p50": 0.005,
+        "p95": 0.008,
+        "p99": 0.026,
+        "max": 0.175
       },
       "produced": 300,
       "consumed": 300,
-      "consumer_total_elapsed_sec": 3.7159,
+      "consumer_total_elapsed_sec": 3.7123,
       "consumer_lag_ms": {
-        "mean": 1836.734,
-        "p50": 1836.073,
-        "p95": 3487.191,
-        "p99": 3633.941,
-        "max": 3670.71
+        "mean": 1847.56,
+        "p50": 1845.869,
+        "p95": 3508.708,
+        "p99": 3655.257,
+        "max": 3692.103
       }
     },
-    "caller_speedup_p50": 2033.83,
-    "caller_speedup_p99": 491.2
+    "caller_speedup_p50": 2445.0,
+    "caller_speedup_p99": 473.42
   },
-  "total_benchmark_sec": 35.86
+  "total_benchmark_sec": 35.98
 }

@@ -8,11 +8,16 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
 from app.config import REASON_CODE_LABELS, SYSTEM_FUNDING_ACCOUNT_ID, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID
-from app.ledger.locking import AccountLockManager, default_lock_manager
+from app.ledger.locking import (
+    SYSTEM_ACCOUNT_IDS,
+    AccountLockManager,
+    canonical_lock_order,
+    default_lock_manager,
+)
 from app.models import (
     Account,
     AuditLog,
@@ -27,18 +32,18 @@ from app.models import (
 
 
 def _acquire_db_row_locks(db: Session, account_ids: list[str]) -> None:
-    """PostgreSQL 환경에서 계좌 ID를 정렬한 순서로 SELECT ... FOR UPDATE 행 잠금을 잡습니다."""
+    """PostgreSQL 환경에서 사용자 계좌(0) -> 시스템 계좌(1) 순으로 SELECT ... FOR UPDATE 행 잠금을 잡습니다."""
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
         return
-    ordered = sorted(set(account_ids))
+    ordered = canonical_lock_order(account_ids)
     if not ordered:
         return
-    # 잠금 순서를 정렬해 A->B, B->A 동시 송금 시 교착 상태를 피합니다.
+    # 잠금 순서를 계층화해 A->B/B->A 및 보류 계정 2단계 잠금 시 교착 상태를 피합니다.
     db.scalars(
         select(Account)
         .where(Account.id.in_(ordered))
-        .order_by(Account.id)
+        .order_by(case((Account.id.in_(SYSTEM_ACCOUNT_IDS), 1), else_=0), Account.id)
         .with_for_update()
         .execution_options(populate_existing=True)
     ).all()
@@ -335,17 +340,16 @@ def execute_transfer(
     )
     lm = lock_manager or default_lock_manager
     idem_ctx = lm.acquire_idempotency(idempotency_key) if use_process_locks else nullcontext()
+    # 일반 승인 경로에서는 보류 계정 잠금을 잡지 않고 사용자 계좌(rank 0)만 먼저 잠급니다.
     acct_ctx = (
-        lm.acquire_accounts(sender_account_id, receiver_account_id, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID)
+        lm.acquire_accounts(sender_account_id, receiver_account_id)
         if use_process_locks
         else nullcontext()
     )
 
     with idem_ctx:
         with acct_ctx:
-            _acquire_db_row_locks(
-                db, [sender_account_id, receiver_account_id, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID]
-            )
+            _acquire_db_row_locks(db, [sender_account_id, receiver_account_id])
             existing = db.scalar(
                 select(TransferRequest).where(TransferRequest.idempotency_key == idempotency_key)
             )
@@ -411,17 +415,25 @@ def execute_transfer(
                 )
             elif evaluation.decision == "HOLD":
                 status = "HELD"
-                journal_entry = post_journal_entry(
-                    db,
-                    idempotency_key=f"{idempotency_key}:hold",
-                    entry_type="TRANSFER_HOLD",
-                    postings=[
-                        (sender_account_id, "DEBIT", amount_minor),
-                        (SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID, "CREDIT", amount_minor),
-                    ],
-                    reference_id=tx_id,
-                    description=f"[FDS 보류 격리] {sender_account_id} → {receiver_account_id}",
+                # 보류 판정일 때만 시스템 보류 계정(rank 1) 잠금을 2단계로 획득합니다.
+                hold_ctx = (
+                    lm.acquire_accounts(SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID)
+                    if use_process_locks
+                    else nullcontext()
                 )
+                with hold_ctx:
+                    _acquire_db_row_locks(db, [SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID])
+                    journal_entry = post_journal_entry(
+                        db,
+                        idempotency_key=f"{idempotency_key}:hold",
+                        entry_type="TRANSFER_HOLD",
+                        postings=[
+                            (sender_account_id, "DEBIT", amount_minor),
+                            (SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID, "CREDIT", amount_minor),
+                        ],
+                        reference_id=tx_id,
+                        description=f"[FDS 보류 격리] {sender_account_id} → {receiver_account_id}",
+                    )
 
             transfer = TransferRequest(
                 id=tx_id,
