@@ -336,27 +336,23 @@ def render_markdown_report(metrics: dict[str, Any]) -> str:
         for h in ulb["top_risk_hours"]
     )
 
-    return f"""# Phase 1 EDA 리포트: 공개 금융 이상거래 데이터셋 비교 및 누수 감사
+    return f"""# Phase 1 EDA 리포트: 공개 금융 이상거래 데이터셋 비교 및 누수 점검
 
-본 문서는 `ml/data/eda.py` 실행 결과(`docs/artifacts/phase1_eda_metrics.json`)에서 자동 생성된 실측 분석 리포트입니다.
-
----
+`ml/data/eda.py` 실행 결과(`docs/artifacts/phase1_eda_metrics.json`)를 정리한 문서입니다.
 
 ## 1. 두 데이터셋 규모 및 기본 품질 비교
 
 | 항목 | 기존 v1 가상 데이터 | PaySim (전체) | PaySim (`TRANSFER`+`CASH_OUT`) | ULB Credit Card Fraud |
 | :--- | :---: | :---: | :---: | :---: |
-| 성격 | 단순 랜덤 생성 | 모바일 계좌 송금 시뮬레이터 | 계좌 송금·현금인출 필터링 | 실제 유럽 카드 거래(PCA 익명화) |
+| 성격 | 단순 랜덤 생성 | 모바일 계좌 송금 시뮬레이터 | 계좌 송금/현금인출 필터링 | 실제 유럽 카드 거래 (PCA 익명화) |
 | 행 수 | 800 | {ps['total_rows']:,} | {ps_sub['rows']:,} | {ulb['total_rows']:,} |
 | 컬럼 수 | 7 (피처) | {ps['column_count']} | {ps['column_count']} | {ulb['column_count']} |
 | Parquet 용량 | - | {ps['parquet_size_mb']} MB | - | {ulb['parquet_size_mb']} MB |
 | 결측치 | 0 | {ps['null_total']} | 0 | {ulb['null_total']} |
-| 기간 | 없음 | 약 {ps['step_span_days']}일 (`step` {ps['step_min']}~{ps['step_max']}) | 약 {ps['step_span_days']}일 | 약 {ulb['time_span_hours']}시간 (~2일) |
+| 기간 | 없음 | 약 {ps['step_span_days']}일 (`step` {ps['step_min']}~{ps['step_max']}) | 약 {ps['step_span_days']}일 | 약 {ulb['time_span_hours']}시간 (약 2일) |
 | 사기 건수 | 가상 | {ps['total_fraud_count']:,} | {ps_sub['fraud_count']:,} | {ulb['total_fraud_count']:,} |
 | 사기율 | - | {ps['total_fraud_rate_pct']:.4f}% | {ps_sub['fraud_rate_pct']:.4f}% | {ulb['total_fraud_rate_pct']:.4f}% |
 | 불균형 비율 | - | {ps['total_imbalance_ratio']} | {ps_sub['imbalance_ratio']} | {ulb['total_imbalance_ratio']} |
-
----
 
 ## 2. PaySim 거래 유형별 분포
 
@@ -364,40 +360,34 @@ def render_markdown_report(metrics: dict[str, Any]) -> str:
 | :--- | ---: | ---: | ---: | ---: |
 {type_rows}
 
-- 전체 사기 **{ps['total_fraud_count']:,}건 중 100%**가 `TRANSFER`(계좌이체)와 `CASH_OUT`(현금인출)에서만 발생합니다.
-- 따라서 나머지 3개 유형(`PAYMENT`, `CASH_IN`, `DEBIT`)은 사기 판정 학습 시 불필요한 노이즈가 되며, 모델 학습/평가는 `TRANSFER + CASH_OUT`(**{ps_sub['rows']:,}건**)을 대상으로 진행합니다.
-- 고유 송금 계좌 수: **{ps['unique_orig_accounts']:,}개**, 고유 수취 계좌 수: **{ps['unique_dest_accounts']:,}개**.
+- 전체 사기 {ps['total_fraud_count']:,}건 전부 `TRANSFER`(계좌이체)와 `CASH_OUT`(현금인출)에서 발생했습니다.
+- 나머지 3개 유형(`PAYMENT`, `CASH_IN`, `DEBIT`)은 제외하고 `TRANSFER + CASH_OUT`({ps_sub['rows']:,}건)만 학습 및 평가에 사용합니다.
+- 고유 송금 계좌 수: {ps['unique_orig_accounts']:,}개, 고유 수취 계좌 수: {ps['unique_dest_accounts']:,}개.
 
----
+## 3. PaySim 타겟 누수(Target Leakage) 점검
 
-## 3. PaySim 타겟 누수(Target Leakage) 정량 감사 — 핵심 발견
+PaySim의 사후 잔액(`newbalanceOrig`, `newbalanceDest`)을 그대로 입력에 넣으면 높은 ROC-AUC(0.999 근처)가 나오기 쉽습니다. 실제 송금 승인 시점에는 출금 실행 전이므로 사후 잔액을 알 수 없습니다.
 
-많은 공개 예제들이 PaySim의 사후 잔액(`newbalanceOrig`, `newbalanceDest`)을 그대로 모델에 넣어 **ROC-AUC 0.999** 같은 허수 성능을 보고합니다. 하지만 실제 송금 승인 시점에는 **아직 출금이 실행되기 전이므로 사후 잔액을 알 수 없습니다.**
-
-실제 데이터에서 측정한 누수/아티팩트 지표는 아래와 같습니다.
-
-| 점검 조건 | 사기 거래 비중 | 정상 거래 비중 | 성격 |
+| 점검 조건 | 사기 거래 비중 | 정상 거래 비중 | 비고 |
 | :--- | :---: | :---: | :--- |
-| `oldbalanceOrg > 0` 이고 **`newbalanceOrig == 0`** | **{leak['orig_zero_after_tx_post']['fraud_pct']:.2f}%** | {leak['orig_zero_after_tx_post']['normal_pct']:.2f}% | **사후 누수 (제거 필수)** |
-| `oldbalanceOrg > 0` 이고 **`|oldbalanceOrg - amount| < 0.01`** | **{leak['exact_drain_request_pre_tx_artifact']['fraud_pct']:.2f}%** | {leak['exact_drain_request_pre_tx_artifact']['normal_pct']:.2f}% | **사전 시뮬레이터 아티팩트 (분리 실험 필수)** |
-| `|(oldbalanceOrg - amount) - newbalanceOrig| > 0.01` | {leak['error_balance_orig_mismatch_post']['fraud_pct']:.2f}% | {leak['error_balance_orig_mismatch_post']['normal_pct']:.2f}% | **사후 누수 (제거 필수)** |
-| `oldbalanceDest == 0` & `newbalanceDest == 0` & `amount > 0` | {leak['dest_zero_before_and_after_post']['fraud_pct']:.2f}% | {leak['dest_zero_before_and_after_post']['normal_pct']:.2f}% | **사후 누수 (제거 필수)** |
+| `oldbalanceOrg > 0` 이고 `newbalanceOrig == 0` | {leak['orig_zero_after_tx_post']['fraud_pct']:.2f}% | {leak['orig_zero_after_tx_post']['normal_pct']:.2f}% | 사후 누수 (제거) |
+| `oldbalanceOrg > 0` 이고 `|oldbalanceOrg - amount| < 0.01` | {leak['exact_drain_request_pre_tx_artifact']['fraud_pct']:.2f}% | {leak['exact_drain_request_pre_tx_artifact']['normal_pct']:.2f}% | 사전 시뮬레이터 특성 (분리 실험) |
+| `|(oldbalanceOrg - amount) - newbalanceOrig| > 0.01` | {leak['error_balance_orig_mismatch_post']['fraud_pct']:.2f}% | {leak['error_balance_orig_mismatch_post']['normal_pct']:.2f}% | 사후 누수 (제거) |
+| `oldbalanceDest == 0` & `newbalanceDest == 0` & `amount > 0` | {leak['dest_zero_before_and_after_post']['fraud_pct']:.2f}% | {leak['dest_zero_before_and_after_post']['normal_pct']:.2f}% | 사후 누수 (제거) |
 
-- 원본의 기본 룰 플래그(`isFlaggedFraud`) 탐지 실적: **{leak['is_flagged_fraud_count']}건** (실제 사기 재현율 **{leak['is_flagged_fraud_recall_pct']:.2f}%** — 사실상 거의 탐지 못함).
+- 원본의 기본 룰 플래그(`isFlaggedFraud`) 탐지 건수: {leak['is_flagged_fraud_count']}건 (사기 재현율 {leak['is_flagged_fraud_recall_pct']:.2f}%).
 
-### 단일 피처 ROC-AUC / PR-AUC 비교 (누수 vs 순수 사전 피처)
+### 단일 피처 ROC-AUC / PR-AUC 비교
 
 | 피처명 | ROC-AUC | PR-AUC | 방향 |
 | :--- | :---: | :---: | :--- |
 {auc_rows}
 
-> **해석 포인트**: `newbalanceOrig`나 `errorBalanceOrig` 같은 사후 컬럼은 거래 결과가 반영된 뒤의 값이라 제거하지 않으면 모델이 사실상 "정답지"를 보고 예측하게 됩니다. 반대로 사전 상태인 `exact_drain_request`("전액 털기 요청") 역시 PaySim 시뮬레이터 특유의 강한 신호이므로, Phase 2에서는 **`strict_pre_tx_features`(사전 잔액 포함)**와 **`no_drain_artifact_features`(전액 인출 신호까지 제거한 보수적 버전)** 두 세트를 모두 비교(Ablation)합니다.
+`newbalanceOrig`와 `errorBalanceOrig`는 거래가 끝난 뒤의 값이라 제거해야 합니다. 사전 값인 `exact_drain_request`(잔액 전액 인출 요청)도 PaySim 시뮬레이터 특성이 강하므로, Phase 2에서는 `strict_pre_tx_features`(사전 잔액 포함)와 잔액 정보를 뺀 버전을 따로 비교합니다.
 
----
+## 4. 시간순 분할(60 / 20 / 20)과 사기율 변화
 
-## 4. 시간순 분할(60 / 20 / 20) 및 사기율 드리프트(Temporal Drift)
-
-무작위 셔플 분할은 미래 패턴이 학습 데이터에 섞이므로, **엄격한 시간순 분할**을 적용했습니다.
+무작위 셔플 대신 시간순 분할을 적용했습니다.
 
 ### PaySim (`TRANSFER + CASH_OUT`, 동일 `step` 비중첩 경계)
 | 분할 | `step` 범위 (시간) | 건수 (비중) | 사기 건수 | 사기율 |
@@ -409,19 +399,17 @@ def render_markdown_report(metrics: dict[str, Any]) -> str:
 | :--- | :---: | ---: | ---: | ---: |
 {ulb_split_rows}
 
----
-
-## 5. 금액 분포 & ULB 주요 특징
+## 5. 금액 분포 및 ULB 주요 특징
 
 ### 거래 금액 요약 (사기 vs 정상)
-- **PaySim (`TRANSFER+CASH_OUT`)**:
+- PaySim (`TRANSFER+CASH_OUT`):
   - 사기 중앙값 `{ps_sub['amount_summary']['fraud_median']:,.2f}` / 평균 `{ps_sub['amount_summary']['fraud_mean']:,.2f}` / 상위 95% `{ps_sub['amount_summary']['fraud_p95']:,.2f}`
   - 정상 중앙값 `{ps_sub['amount_summary']['normal_median']:,.2f}` / 평균 `{ps_sub['amount_summary']['normal_mean']:,.2f}` / 상위 95% `{ps_sub['amount_summary']['normal_p95']:,.2f}`
-- **ULB Credit Card**:
+- ULB Credit Card:
   - 사기 중앙값 `{ulb['amount_summary']['fraud_median']:,.2f}` / 평균 `{ulb['amount_summary']['fraud_mean']:,.2f}` / 상위 95% `{ulb['amount_summary']['fraud_p95']:,.2f}`
   - 정상 중앙값 `{ulb['amount_summary']['normal_median']:,.2f}` / 평균 `{ulb['amount_summary']['normal_mean']:,.2f}` / 상위 95% `{ulb['amount_summary']['normal_p95']:,.2f}`
 
-### ULB `Class`와 상관관계가 가장 높은 PCA 피처 Top 5
+### ULB `Class` 상관관계 상위 5개 PCA 피처
 | 피처 | 상관계수 (`r`) |
 | :--- | :---: |
 {pca_rows}
@@ -431,12 +419,10 @@ def render_markdown_report(metrics: dict[str, Any]) -> str:
 | :--- | ---: | ---: | ---: |
 {ulb_hour_rows}
 
----
-
-## 6. 결론 요약
-1. **PaySim**은 계좌 ID(`nameOrig`, `nameDest`)와 거래 전 잔액, 송금·출금 유형이 있어 우리 `FinGuard Ledger`(복식부기 원장) 도메인과 구조적으로 가장 잘 맞습니다. 다만 **사후 누수 컬럼을 완벽히 차단**하고, **전액 인출 시뮬레이터 아티팩트까지 Ablation으로 검증**해야 합니다.
-2. **ULB Credit Card Fraud**는 실제 유럽 카드 거래이며 0.17% 수준의 진짜 극단 불균형을 지녔지만, PCA 익명화(`V1..V28`) 때문에 계좌 기반 피처·SHAP 도메인 해석에 한계가 있습니다.
-3. 따라서 **Dual-Track 전략** (Primary: PaySim 누수 차단 버전 / Secondary: ULB 실제 카드사기 일반화 검증)을 추천하며, 상세 결정 근거는 [`docs/ADR-001-dataset-selection.md`](./ADR-001-dataset-selection.md)에 기록합니다.
+## 6. 정리
+1. PaySim은 계좌 ID(`nameOrig`, `nameDest`), 거래 전 잔액, 송금/출금 유형이 있어 복식부기 원장 구조와 잘 맞습니다. 다만 사후 누수 컬럼을 제거하고 전액 인출 특성은 분리 실험으로 확인해야 합니다.
+2. ULB Credit Card Fraud는 실제 유럽 카드 거래이고 0.17% 수준의 낮은 사기율을 갖지만, PCA 익명화(`V1..V28`) 때문에 계좌 단위 피처나 도메인 해석에는 제약이 있습니다.
+3. 두 데이터셋을 같이 쓰는 Dual-Track 구성(Primary: PaySim 누수 제거 버전 / Secondary: ULB 실제 카드 거래 검증)으로 진행합니다. 상세 근거는 [`docs/ADR-001-dataset-selection.md`](./ADR-001-dataset-selection.md)에 적었습니다.
 """
 
 
