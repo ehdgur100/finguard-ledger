@@ -730,3 +730,36 @@ async def stream_events(request: Request, broker: EventBroker = Depends(get_brok
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _load_artifact_json(filename: str) -> dict[str, Any] | None:
+    from app.config import BASE_DIR
+
+    path = BASE_DIR / "docs" / "artifacts" / filename
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+@router.get("/analytics/benchmarks")
+def get_analytics_benchmarks(request: Request) -> dict[str, Any]:
+    """Phase 1~3 저장된 실험 결과 JSON과 현재 실행 중인 인프라 상태를 함께 반환합니다."""
+    onnx_scorer = request.app.state.onnx_scorer
+    return {
+        "phase1_eda": _load_artifact_json("phase1_eda_metrics.json"),
+        "phase2_models": _load_artifact_json("phase2_benchmark_results.json"),
+        "phase2_serving": _load_artifact_json("phase2_serving_benchmark.json"),
+        "phase2_explain_drift": _load_artifact_json("phase2_explain_and_drift.json"),
+        "phase3_infra": _load_artifact_json("phase3_infra_benchmark.json"),
+        "runtime_infra": {
+            "db_dialect": request.app.state.engine.dialect.name,
+            "redis_enabled": request.app.state.feature_store is not None,
+            "kafka_enabled": request.app.state.kafka_producer is not None,
+            "onnx_enabled": onnx_scorer is not None,
+            "onnx_metadata": onnx_scorer.metadata() if onnx_scorer is not None else None,
+        },
+    }
+

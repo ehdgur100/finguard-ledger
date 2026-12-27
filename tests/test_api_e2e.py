@@ -115,3 +115,25 @@ def test_all_scenarios_keep_ledger_balanced(api_client, scenario_name: str):
     recon = api_client.post("/api/ledger/reconcile")
     assert recon.status_code == 200
     assert recon.json()["is_balanced"] is True
+
+
+def test_analytics_benchmarks_endpoint(api_client):
+    res = api_client.get("/api/analytics/benchmarks")
+    assert res.status_code == 200
+    body = res.json()
+    for key in (
+        "phase1_eda",
+        "phase2_models",
+        "phase2_serving",
+        "phase2_explain_drift",
+        "phase3_infra",
+        "runtime_infra",
+    ):
+        assert key in body
+    assert "db_dialect" in body["runtime_infra"]
+    assert "onnx_enabled" in body["runtime_infra"]
+    if body["phase2_models"] is not None:
+        assert "ulb_real_world" in body["phase2_models"]["tracks"]
+    if body["phase3_infra"] is not None:
+        assert "feature_lookup" in body["phase3_infra"]
+

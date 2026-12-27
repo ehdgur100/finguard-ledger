@@ -91,6 +91,7 @@ export const api = {
     requestJson<{ running: boolean }>('/api/simulator/stop', { method: 'POST' }),
   runScenario: (name: string) =>
     requestJson<ScenarioResult>(`/api/simulator/scenario/${name}`, { method: 'POST' }),
+  getBenchmarks: () => requestJson<import('./types').BenchmarkBundle>('/api/analytics/benchmarks'),
 }
 
 export function formatKrw(minor: number): string {

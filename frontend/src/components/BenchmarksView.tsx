@@ -1,0 +1,415 @@
+import { useState } from 'react'
+import { Cpu, Database, Gauge, Layers, Radio } from 'lucide-react'
+import type { BenchmarkBundle } from '../types'
+
+interface BenchmarksViewProps {
+  data: BenchmarkBundle | null
+  loading: boolean
+}
+
+const TRACK_LABELS: Record<string, { title: string; desc: string }> = {
+  ulb_real_world: {
+    title: 'ULB 실제 카드 사기',
+    desc: '실제 신용카드 28.4만 건 (사기 0.1727%, 시간순 분할)',
+  },
+  paysim_strict_pre_tx: {
+    title: 'PaySim 사전 잔액 포함',
+    desc: 'TRANSFER+CASH_OUT 277만 건 (사후 누수 제외, 사전 잔액 포함)',
+  },
+  paysim_behavior_only: {
+    title: 'PaySim 행동 피처만',
+    desc: '전액 인출 아티팩트를 뺀 13개 행동 피처 Ablation',
+  },
+}
+
+const TRACK_ORDER = ['ulb_real_world', 'paysim_strict_pre_tx', 'paysim_behavior_only']
+
+function psiBadgeClass(status: string): string {
+  if (status === '안정') return 'badge badge-ok'
+  if (status === '주의') return 'badge badge-hold'
+  return 'badge badge-block'
+}
+
+export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
+  const [selectedTrack, setSelectedTrack] = useState<string>('ulb_real_world')
+
+  if (loading && !data) {
+    return (
+      <div className="panel">
+        <div className="panel-body">벤치마크 데이터를 불러오는 중입니다...</div>
+      </div>
+    )
+  }
+
+  if (!data) {
+    return (
+      <div className="panel">
+        <div className="panel-body">저장된 벤치마크 결과를 찾지 못했습니다.</div>
+      </div>
+    )
+  }
+
+  const runtime = data.runtime_infra
+  const trackMap = data.phase2_models?.tracks ?? {}
+  const activeTrackKey = trackMap[selectedTrack] ? selectedTrack : TRACK_ORDER.find((k) => trackMap[k]) ?? ''
+  const activeTrack = activeTrackKey ? trackMap[activeTrackKey] : null
+  const sortedModels = activeTrack
+    ? [...activeTrack.models].sort((a, b) => b.pr_auc - a.pr_auc)
+    : []
+  const maxPrAuc = sortedModels.length ? Math.max(...sortedModels.map((m) => m.pr_auc), 0.01) : 1
+
+  const explainTrack = activeTrackKey ? data.phase2_explain_drift?.[activeTrackKey] ?? null : null
+  const topShap = explainTrack?.global_top_10_shap.slice(0, 8) ?? []
+  const maxShap = topShap.length ? Math.max(...topShap.map((s) => s.mean_abs_shap), 0.001) : 1
+
+  const servingRows = data.phase2_serving ? Object.values(data.phase2_serving) : []
+  const infra = data.phase3_infra
+
+  return (
+    <div className="bench-stack">
+      <section className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">
+              <Layers size={15} />
+              현재 실행 중인 런타임 인프라
+            </h2>
+            <p className="panel-sub">환경변수가 비어 있으면 로컬 SQLite 모드로 동작합니다.</p>
+          </div>
+        </div>
+        <div className="panel-body">
+          <div className="infra-strip">
+            <div className="infra-pill">
+              <Database size={14} />
+              <span>원장 DB</span>
+              <span className="badge badge-info mono">{runtime.db_dialect.toUpperCase()}</span>
+            </div>
+            <div className="infra-pill">
+              <Gauge size={14} />
+              <span>Redis 피처 스토어</span>
+              <span className={`badge ${runtime.redis_enabled ? 'badge-ok' : 'badge-neutral'}`}>
+                {runtime.redis_enabled ? '연결됨' : 'SQL 폴백'}
+              </span>
+            </div>
+            <div className="infra-pill">
+              <Radio size={14} />
+              <span>Redpanda 이벤트</span>
+              <span className={`badge ${runtime.kafka_enabled ? 'badge-ok' : 'badge-neutral'}`}>
+                {runtime.kafka_enabled ? '연결됨' : 'SSE 전용'}
+              </span>
+            </div>
+            <div className="infra-pill">
+              <Cpu size={14} />
+              <span>ONNX Runtime</span>
+              <span className={`badge ${runtime.onnx_enabled ? 'badge-ok' : 'badge-neutral'}`}>
+                {runtime.onnx_enabled ? '활성' : 'IsolationForest'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {activeTrack && (
+        <section className="panel">
+          <div className="panel-header wrap-header">
+            <div>
+              <h2 className="panel-title">Phase 2: 트랙별 7종 모델 정량 비교</h2>
+              <p className="panel-sub">
+                {TRACK_LABELS[activeTrackKey]?.desc ?? activeTrackKey} · 선정 기준: VAL PR-AUC (테스트 {activeTrack.test_rows.toLocaleString('ko-KR')}건, 사기 {activeTrack.test_fraud_count.toLocaleString('ko-KR')}건)
+              </p>
+            </div>
+            <div className="seg-group" role="tablist" aria-label="벤치마크 데이터 트랙 선택">
+              {TRACK_ORDER.filter((key) => trackMap[key]).map((key) => (
+                <button
+                  key={key}
+                  id={`btn-track-${key}`}
+                  type="button"
+                  className={`seg-btn ${activeTrackKey === key ? 'active' : ''}`}
+                  onClick={() => setSelectedTrack(key)}
+                >
+                  {TRACK_LABELS[key]?.title ?? key}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table bench-model-table">
+              <thead>
+                <tr>
+                  <th>모델</th>
+                  <th>계열</th>
+                  <th>VAL PR-AUC</th>
+                  <th>TEST PR-AUC</th>
+                  <th>ROC-AUC</th>
+                  <th>Rec@1%FPR</th>
+                  <th>F1</th>
+                  <th>비용/1만건</th>
+                  <th>p99(ms)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedModels.map((row) => {
+                  const isWinner = row.model === activeTrack.best_model
+                  const barPct = Math.max(2, (row.pr_auc / maxPrAuc) * 100)
+                  return (
+                    <tr key={row.model} className={isWinner ? 'row-winner' : ''}>
+                      <td className="nowrap">
+                        <span className="mono">{row.model}</span>
+                        {isWinner && (
+                          <span className="badge badge-ok" style={{ marginLeft: 6 }}>
+                            선정
+                          </span>
+                        )}
+                      </td>
+                      <td className="nowrap">{row.family}</td>
+                      <td className="mono tabular">{row.val_pr_auc.toFixed(5)}</td>
+                      <td style={{ minWidth: 112 }}>
+                        <div className="bar-cell">
+                          <span className="mono tabular">{row.pr_auc.toFixed(5)}</span>
+                          <div className="mini-bar-track">
+                            <div
+                              className={`mini-bar-fill ${isWinner ? 'ok' : ''}`}
+                              style={{ width: `${barPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </td>
+                      <td className="mono tabular">{row.roc_auc.toFixed(5)}</td>
+                      <td className="mono tabular">{(row.recall_at_fpr_1pct * 100).toFixed(2)}%</td>
+                      <td className="mono tabular">{row.f1_at_val_threshold.toFixed(4)}</td>
+                      <td className="mono tabular">{row.expected_cost_per_10k_tx.toFixed(1)}</td>
+                      <td className="mono tabular">{row.latency_ms.p99_ms.toFixed(3)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      <div className="two-col-grid">
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">SHAP 전역 피처 기여도 (상위 8개)</h2>
+              <p className="panel-sub">
+                {explainTrack
+                  ? `${explainTrack.model_name} · 샘플 ${explainTrack.shap_sample_rows.toLocaleString('ko-KR')}건 평균 |SHAP|`
+                  : '선택 트랙 SHAP 결과 없음'}
+              </p>
+            </div>
+          </div>
+          <div className="panel-body">
+            {topShap.length === 0 ? (
+              <p className="muted-text">표시할 SHAP 항목이 없습니다.</p>
+            ) : (
+              <div className="hbar-list">
+                {topShap.map((item) => (
+                  <div key={item.feature} className="hbar-row">
+                    <span className="hbar-label mono">{item.feature}</span>
+                    <div className="hbar-track">
+                      <div
+                        className="hbar-fill"
+                        style={{ width: `${Math.max(2, (item.mean_abs_shap / maxShap) * 100)}%` }}
+                      />
+                    </div>
+                    <span className="hbar-value mono">{item.mean_abs_shap.toFixed(4)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Train vs Test PSI 드리프트 점검</h2>
+              <p className="panel-sub">
+                {explainTrack
+                  ? `전체 ${explainTrack.drift_audit.feature_count}개 피처 · 경보 ${explainTrack.drift_audit.alert_feature_count}개 / 주의 ${explainTrack.drift_audit.warning_feature_count}개`
+                  : '드리프트 데이터 없음'}
+              </p>
+            </div>
+            {explainTrack && (
+              <span className={psiBadgeClass(explainTrack.drift_audit.prediction_score_psi.status)}>
+                점수 PSI {explainTrack.drift_audit.prediction_score_psi.psi.toFixed(4)} ({explainTrack.drift_audit.prediction_score_psi.status})
+              </span>
+            )}
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>피처</th>
+                  <th>PSI</th>
+                  <th>상태</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(explainTrack?.drift_audit.top_drifted_features ?? []).slice(0, 6).map((f) => (
+                  <tr key={f.feature}>
+                    <td className="mono">{f.feature}</td>
+                    <td className="mono tabular">{f.psi.toFixed(5)}</td>
+                    <td>
+                      <span className={psiBadgeClass(f.status)}>{f.status}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      {servingRows.length > 0 && (
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">ONNX Runtime 서빙 지연시간 비교 (batch=1)</h2>
+              <p className="panel-sub">단일 스레드 CPU 기준 Python Native 대비 p99 지연시간과 수치 오차입니다.</p>
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>트랙</th>
+                  <th>모델</th>
+                  <th>크기(KB)</th>
+                  <th>Native p99(ms)</th>
+                  <th>ONNX p99(ms)</th>
+                  <th>가속 배수</th>
+                  <th>최대 오차</th>
+                </tr>
+              </thead>
+              <tbody>
+                {servingRows.map((row) => (
+                  <tr key={`${row.track}-${row.model_name}`}>
+                    <td className="mono nowrap">{row.track}</td>
+                    <td className="mono nowrap">{row.model_name}</td>
+                    <td className="mono tabular">{row.onnx_size_kb.toFixed(2)}</td>
+                    <td className="mono tabular">{row.single_row_native.p99_ms.toFixed(4)}</td>
+                    <td className="mono tabular">{row.single_row_onnx.p99_ms.toFixed(4)}</td>
+                    <td>
+                      <span className="badge badge-ok mono">{row.single_p99_speedup.toFixed(2)}x</span>
+                    </td>
+                    <td className="mono tabular">{row.max_abs_diff_vs_native.toExponential(1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {infra && (
+        <section className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Phase 3: 분산 인프라 비교 벤치마크</h2>
+              <p className="panel-sub">
+                Docker Compose 실측 (총 {infra.total_benchmark_sec}초) · {infra.db_concurrency.notes ?? ''}
+              </p>
+            </div>
+          </div>
+          <div className="panel-body">
+            <div className="infra-bench-grid">
+              <div className="subcard">
+                <div className="subcard-title">1. 원장 DB 동시성 (계좌 20개, 160건/수준)</div>
+                <table className="data-table compact-table">
+                  <thead>
+                    <tr>
+                      <th>동시성</th>
+                      <th>SQLite TPS</th>
+                      <th>PG16 TPS</th>
+                      <th>PG16 p99(ms)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {infra.db_concurrency.sqlite_wal_process_lock.map((sq, idx) => {
+                      const pg = infra.db_concurrency.postgres16_row_lock[idx]
+                      return (
+                        <tr key={sq.concurrency}>
+                          <td className="mono">c={sq.concurrency}</td>
+                          <td className="mono tabular">{sq.tps.toFixed(2)}</td>
+                          <td className="mono tabular">{pg?.tps.toFixed(2) ?? '-'}</td>
+                          <td className="mono tabular">{pg?.latency_ms.p99.toFixed(2) ?? '-'}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+                <div className="subcard-foot">
+                  4프로세스 이중 출금(12건): PG16 성공 {infra.db_concurrency.multiprocess_double_spend.postgres16_select_for_update.outcomes.SUCCEEDED ?? 0}건 / 음수 잔액 {infra.db_concurrency.multiprocess_double_spend.postgres16_select_for_update.negative_balance_occurred ? '발생' : '0건'} / {infra.db_concurrency.multiprocess_double_spend.postgres16_select_for_update.elapsed_sec}초
+                </div>
+              </div>
+
+              <div className="subcard">
+                <div className="subcard-title">2. 피처 조회 (15,000건, 1,000회 조회)</div>
+                <div className="kv-grid two-col-kv">
+                  <div className="kv-box">
+                    <div className="kv-label">SQL 집계 p50 / p99</div>
+                    <div className="kv-value mono">
+                      {infra.feature_lookup.postgres_sql_window.latency_ms.p50.toFixed(3)} / {infra.feature_lookup.postgres_sql_window.latency_ms.p99.toFixed(3)}ms
+                    </div>
+                  </div>
+                  <div className="kv-box">
+                    <div className="kv-label">Redis 7 파이프라인 p50 / p99</div>
+                    <div className="kv-value mono">
+                      {infra.feature_lookup.redis7_pipeline.latency_ms.p50.toFixed(3)} / {infra.feature_lookup.redis7_pipeline.latency_ms.p99.toFixed(3)}ms
+                    </div>
+                  </div>
+                  <div className="kv-box">
+                    <div className="kv-label">p50 / p99 가속 배수</div>
+                    <div className="kv-value mono">
+                      {infra.feature_lookup.speedup_p50}x / {infra.feature_lookup.speedup_p99}x
+                    </div>
+                  </div>
+                  <div className="kv-box">
+                    <div className="kv-label">SQL vs Redis 정합성</div>
+                    <div className="kv-value mono">
+                      {infra.feature_lookup.parity_exact_matches} / {infra.feature_lookup.workload.lookups}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="subcard">
+                <div className="subcard-title">3. 이벤트 처리 (300건, 후속 12ms 가정)</div>
+                <div className="kv-grid two-col-kv">
+                  <div className="kv-box">
+                    <div className="kv-label">동기 인라인 호출자 p50 / p99</div>
+                    <div className="kv-value mono">
+                      {infra.event_processing.sync_inline.caller_latency_ms.p50.toFixed(3)} / {infra.event_processing.sync_inline.caller_latency_ms.p99.toFixed(3)}ms
+                    </div>
+                  </div>
+                  <div className="kv-box">
+                    <div className="kv-label">Redpanda 발행 p50 / p99</div>
+                    <div className="kv-value mono">
+                      {infra.event_processing.redpanda_async.caller_latency_ms.p50.toFixed(3)} / {infra.event_processing.redpanda_async.caller_latency_ms.p99.toFixed(3)}ms
+                    </div>
+                  </div>
+                  <div className="kv-box">
+                    <div className="kv-label">발행 / 소비 건수</div>
+                    <div className="kv-value mono">
+                      {infra.event_processing.redpanda_async.produced} / {infra.event_processing.redpanda_async.consumed}
+                    </div>
+                  </div>
+                  <div className="kv-box">
+                    <div className="kv-label">단일 워커 lag p50 / p99</div>
+                    <div className="kv-value mono">
+                      {infra.event_processing.redpanda_async.consumer_lag_ms.p50.toFixed(0)} / {infra.event_processing.redpanda_async.consumer_lag_ms.p99.toFixed(0)}ms
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  )
+}

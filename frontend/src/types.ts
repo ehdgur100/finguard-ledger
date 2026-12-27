@@ -1,4 +1,4 @@
-export type ViewTab = 'monitor' | 'cases' | 'ledger' | 'rules'
+export type ViewTab = 'monitor' | 'cases' | 'ledger' | 'rules' | 'benchmarks'
 
 export interface OverviewData {
   total_transfers: number
@@ -14,6 +14,7 @@ export interface OverviewData {
   journal_entry_count: number
   simulator_running: boolean
   ml_model: MlModelInfo
+  infra?: RuntimeInfraStatus
 }
 
 export interface MlModelInfo {
@@ -165,3 +166,150 @@ export interface ScenarioResult {
   highlights: string[]
   created_transfers: Array<Record<string, unknown>>
 }
+
+export interface RuntimeInfraStatus {
+  db_dialect: string
+  redis_enabled: boolean
+  kafka_enabled: boolean
+  onnx_enabled: boolean
+  onnx_metadata?: {
+    runtime: string
+    model_file: string
+    last_latency_ms: number
+  } | null
+}
+
+export interface ModelBenchmarkRow {
+  model: string
+  family: string
+  val_pr_auc: number
+  pr_auc: number
+  roc_auc: number
+  recall_at_fpr_1pct: number
+  f1_at_val_threshold: number
+  expected_cost_per_10k_tx: number
+  train_time_sec: number
+  latency_ms: {
+    p50_ms: number
+    p95_ms: number
+    p99_ms: number
+    mean_ms: number
+  }
+}
+
+export interface ModelTrackResult {
+  track: string
+  feature_count: number
+  train_rows: number
+  val_rows: number
+  test_rows: number
+  test_fraud_count: number
+  best_model: string
+  best_gbdt_model: string
+  models: ModelBenchmarkRow[]
+}
+
+export interface ServingBenchmarkRow {
+  track: string
+  model_name: string
+  onnx_file: string
+  onnx_size_kb: number
+  max_abs_diff_vs_native: number
+  parity_passed: boolean
+  single_row_native: { p50_ms: number; p95_ms: number; p99_ms: number }
+  single_row_onnx: { p50_ms: number; p95_ms: number; p99_ms: number }
+  single_p99_speedup: number
+  batch512_native_rows_per_sec: number
+  batch512_onnx_rows_per_sec: number
+  batch512_speedup: number
+}
+
+export interface ExplainTrackResult {
+  track: string
+  model_name: string
+  shap_sample_rows: number
+  global_top_10_shap: Array<{ feature: string; mean_abs_shap: number }>
+  drift_audit: {
+    feature_count: number
+    alert_feature_count: number
+    warning_feature_count: number
+    prediction_score_psi: { psi: number; status: string }
+    top_drifted_features: Array<{ feature: string; psi: number; status: string }>
+  }
+}
+
+export interface DbConcurrencyLevel {
+  concurrency: number
+  total_requests: number
+  succeeded: number
+  failed: number
+  elapsed_sec: number
+  tps: number
+  latency_ms: { mean: number; p50: number; p95: number; p99: number; max: number }
+  is_balanced: boolean
+}
+
+export interface DoubleSpendSummary {
+  processes: number
+  attempts: number
+  outcomes: Record<string, number>
+  elapsed_sec: number
+  hot_account_balance_minor: number
+  dst_account_balance_minor: number
+  negative_balance_occurred: boolean
+  is_balanced: boolean
+}
+
+export interface Phase3InfraBenchmark {
+  generated_at_utc: string
+  total_benchmark_sec: number
+  db_concurrency: {
+    workload: { accounts: number; transfers_per_level: number; concurrency_levels: number[]; fds_mode: string }
+    sqlite_wal_process_lock: DbConcurrencyLevel[]
+    postgres16_row_lock: DbConcurrencyLevel[]
+    multiprocess_double_spend: {
+      sqlite_wal_no_process_lock: DoubleSpendSummary
+      postgres16_select_for_update: DoubleSpendSummary
+    }
+    notes?: string
+  }
+  feature_lookup: {
+    workload: { accounts: number; seeded_transfers: number; recent_10m_transfers: number; lookups: number }
+    postgres_sql_window: { elapsed_sec: number; lookups_per_sec: number; latency_ms: { p50: number; p95: number; p99: number; max: number } }
+    redis7_pipeline: { elapsed_sec: number; lookups_per_sec: number; latency_ms: { p50: number; p95: number; p99: number; max: number } }
+    speedup_p50: number
+    speedup_p99: number
+    parity_exact_matches: number
+    parity_mismatches: number
+  }
+  event_processing: {
+    workload: { events: number; downstream_enrichment_ms: number; partitions: number }
+    sync_inline: { elapsed_sec: number; tps: number; caller_latency_ms: { p50: number; p95: number; p99: number } }
+    redpanda_async: {
+      caller_elapsed_sec: number
+      caller_tps: number
+      flush_ms: number
+      unflushed_count: number
+      caller_latency_ms: { p50: number; p95: number; p99: number }
+      produced: number
+      consumed: number
+      consumer_total_elapsed_sec: number
+      consumer_lag_ms: { p50: number; p95: number; p99: number; max: number }
+    }
+    caller_speedup_p50: number
+    caller_speedup_p99: number
+  }
+}
+
+export interface BenchmarkBundle {
+  phase1_eda: Record<string, unknown> | null
+  phase2_models: {
+    selection_metric: string
+    tracks: Record<string, ModelTrackResult>
+  } | null
+  phase2_serving: Record<string, ServingBenchmarkRow> | null
+  phase2_explain_drift: Record<string, ExplainTrackResult> | null
+  phase3_infra: Phase3InfraBenchmark | null
+  runtime_infra: RuntimeInfraStatus
+}
+

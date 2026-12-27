@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Activity, BookOpen, ShieldCheck, SlidersHorizontal, Shield } from 'lucide-react'
+import { Activity, BarChart3, BookOpen, ShieldCheck, SlidersHorizontal, Shield } from 'lucide-react'
 import { api } from './api'
+import { BenchmarksView } from './components/BenchmarksView'
 import { CaseWorkbench } from './components/CaseWorkbench'
 import { LedgerReconciliation } from './components/LedgerReconciliation'
 import { LiveMonitor } from './components/LiveMonitor'
@@ -8,6 +9,7 @@ import { RulesAndAudit } from './components/RulesAndAudit'
 import type {
   AccountItem,
   AuditLogItem,
+  BenchmarkBundle,
   FdsConfigData,
   FraudCaseItem,
   JournalEntryItem,
@@ -34,6 +36,10 @@ const VIEW_META: Record<ViewTab, { title: string; desc: string }> = {
     title: 'FDS 룰 & ML 모델 설정',
     desc: '동적 룰 임계치 조정, IsolationForest 재학습, 불변 감사 로그(Audit Trail)를 관리합니다.',
   },
+  benchmarks: {
+    title: '모델 · 인프라 벤치마크',
+    desc: 'Phase 2(7종 모델·ONNX·SHAP·PSI) 및 Phase 3(PostgreSQL·Redis·Redpanda) 실측 지표를 조회합니다.',
+  },
 }
 
 export function App() {
@@ -46,6 +52,8 @@ export function App() {
   const [reconciliation, setReconciliation] = useState<ReconciliationReport | null>(null)
   const [fdsConfig, setFdsConfig] = useState<FdsConfigData | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([])
+  const [benchmarks, setBenchmarks] = useState<BenchmarkBundle | null>(null)
+  const [benchmarksLoading, setBenchmarksLoading] = useState(false)
   const [sseConnected, setSseConnected] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
 
@@ -86,6 +94,12 @@ export function App() {
   useEffect(() => {
     void refreshCore()
     void api.reconcileLedger().then(setReconciliation).catch(() => {})
+    setBenchmarksLoading(true)
+    void api
+      .getBenchmarks()
+      .then(setBenchmarks)
+      .catch(() => {})
+      .finally(() => setBenchmarksLoading(false))
   }, [refreshCore])
 
   // Real-time Server-Sent Events subscription
@@ -175,6 +189,18 @@ export function App() {
               FDS 룰 & ML 설정
             </span>
           </button>
+
+          <button
+            id="nav-benchmarks"
+            type="button"
+            className={`nav-btn ${tab === 'benchmarks' ? 'active' : ''}`}
+            onClick={() => setTab('benchmarks')}
+          >
+            <span className="nav-btn-left">
+              <BarChart3 size={16} />
+              모델 · 인프라 벤치마크
+            </span>
+          </button>
         </nav>
 
         <div className="sidebar-footer">
@@ -184,6 +210,10 @@ export function App() {
               실시간 스트림
             </span>
             <span className="mono">{sseConnected ? '연결됨' : '재연결 중'}</span>
+          </div>
+          <div className="conn-row">
+            <span>원장 DB</span>
+            <span className="mono">{(overview?.infra?.db_dialect ?? 'sqlite').toUpperCase()}</span>
           </div>
           <div className="conn-row">
             <span>원장 대차 대사</span>
@@ -240,6 +270,9 @@ export function App() {
           )}
           {tab === 'rules' && (
             <RulesAndAudit config={fdsConfig} auditLogs={auditLogs} onRefresh={refreshCore} />
+          )}
+          {tab === 'benchmarks' && (
+            <BenchmarksView data={benchmarks} loading={benchmarksLoading} />
           )}
         </main>
       </div>
