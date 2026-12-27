@@ -16,14 +16,13 @@ import numpy as np
 
 from app.fds.features import FeatureVector
 
-# paysim_behavior_only__catboost.onnx가 학습한 13개 피처 순서와 동일하게 유지합니다.
+# paysim_behavior_only 우승 GBDT 모델이 학습한 12개 피처 순서와 동일하게 유지합니다 (day_of_month 드리프트 피처 제외).
 BEHAVIOR_ONNX_FEATURES = [
     "type_is_transfer",
     "amount",
     "amount_log1p",
     "hour_of_day",
     "is_night_hour",
-    "day_of_month",
     "hour_sin",
     "hour_cos",
     "orig_prior_tx_count",
@@ -59,7 +58,7 @@ class OnnxRiskScorer:
         self._last_latency_ms: float = 0.0
 
     def _to_vector(self, features: FeatureVector) -> np.ndarray:
-        """실시간 FeatureVector를 13차원 float32 배열로 변환합니다."""
+        """실시간 FeatureVector를 12차원 float32 배열로 변환합니다."""
         hour = float(features.hour_kst)
         hour_rad = 2.0 * math.pi * hour / 24.0
         amt = float(features.amount_minor)
@@ -73,7 +72,6 @@ class OnnxRiskScorer:
             math.log1p(max(0.0, amt)),
             hour,
             float(features.is_night_hour),
-            15.0,  # 운영 중 절대 날짜 드리프트를 피하기 위한 중간값 고정
             math.sin(hour_rad),
             math.cos(hour_rad),
             prior_cnt,

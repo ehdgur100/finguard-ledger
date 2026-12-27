@@ -1,4 +1,4 @@
-"""3개 평가 트랙 × 최대 7종 모델 정량 비교 벤치마크(MLflow 추적 · Optuna 튜닝).
+"""3개 평가 트랙 × 최대 8종(규칙·비지도·선형·GBDT 3종 Optuna·PyTorch·GBDT 블렌드) 벤치마크.
 
 실행 예시:
     python -m ml.training.benchmark
@@ -6,12 +6,11 @@
 평가 트랙 구성:
 1) ulb_real_world        : 실제 유럽 카드 사기 284,807건 (전체 행 100% 학습/검증/테스트)
 2) paysim_strict_pre_tx  : PaySim 송금·인출 277만 건 (사전 잔액·행동 피처 20개)
-3) paysim_behavior_only  : PaySim 잔액 피처 완전 배제 Ablation (순수 시간·금액·과거행동 13개)
+3) paysim_behavior_only  : PaySim 잔액·날짜 드리프트 피처 배제 Ablation (행동·시간·금액 12개)
 
 공정 비교 원칙:
-- 모든 하이퍼파라미터 튜닝, 조기 종료, 임계치(F1·비용) 탐색, 최종 우승 모델 선정은
-  오직 검증셋(VAL)만 사용합니다. 테스트셋(TEST)은 최종 점수 보고용으로만 1회 평가합니다.
-- 모든 모델 실행은 로컬 MLflow(`mlruns/`)에 파라미터·지표·소요시간과 함께 기록됩니다.
+- 모든 하이퍼파라미터 탐색(Optuna), 조기 종료, 임계치(F1·비용) 탐색, 블렌드 가중치 최적화,
+  최종 우승 모델 선정은 오직 검증셋(VAL)만 사용합니다. 테스트셋(TEST)은 최종 평가 1회만 수행합니다.
 """
 
 from __future__ import annotations
@@ -44,7 +43,6 @@ from ml.evaluation.metrics import (
 )
 from ml.training.pytorch_model import PyTorchFraudClassifier
 
-# Optuna·LightGBM·Sklearn 반복 경고로 인해 벤치마크 리포트 가독성이 떨어지는 것을 방지합니다.
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 warnings.filterwarnings("ignore", category=UserWarning)
 
@@ -55,14 +53,13 @@ ARTIFACTS_DIR = REPO_ROOT / "docs" / "artifacts"
 BENCHMARK_JSON_PATH = ARTIFACTS_DIR / "phase2_benchmark_results.json"
 MANIFEST_JSON_PATH = MODELS_DIR / "registry_manifest.json"
 
-# 잔액 기반 시뮬레이터 아티팩트를 완전히 뺀 순수 거래 행동 피처 13개
+# 잔액 기반 시뮬레이터 아티팩트와 day_of_month(절대 날짜 드리프트 PSI=11.27)를 모두 뺀 12개 피처
 PAYSIM_BEHAVIOR_ONLY_FEATURES = [
     "type_is_transfer",
     "amount",
     "amount_log1p",
     "hour_of_day",
     "is_night_hour",
-    "day_of_month",
     "hour_sin",
     "hour_cos",
     "orig_prior_tx_count",
@@ -76,7 +73,6 @@ RANDOM_SEED = 42
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
-    """수치 안정적인 시그모이드 변환 (룰·이상치 점수를 0~1 범위로 정규화)."""
     return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
 
 
@@ -87,7 +83,6 @@ def _stratified_subsample(
     max_neg: int,
     seed: int = RANDOM_SEED,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """사기 샘플은 100% 유지하고 정상 샘플만 재현 가능하게 다운샘플링합니다."""
     rng = np.random.default_rng(seed)
     pos_idx = np.where(y == 1)[0]
     neg_idx = np.where(y == 0)[0]
@@ -98,7 +93,6 @@ def _stratified_subsample(
 
 
 def _rule_score_ulb(X: np.ndarray, feature_cols: list[str]) -> np.ndarray:
-    """ULB 도메인 휴리스틱 규칙 점수 (극단 V17/V14/V12 이탈 + 심야 + 금액)."""
     idx = {c: i for i, c in enumerate(feature_cols)}
     v17 = X[:, idx["V17"]]
     v14 = X[:, idx["V14"]]
@@ -113,13 +107,11 @@ def _rule_score_ulb(X: np.ndarray, feature_cols: list[str]) -> np.ndarray:
         + 0.10 * (night == 1).astype(np.float32)
         + 0.05 * (amt_z > 2.0).astype(np.float32)
     )
-    # 룰 동점이 많을 때 PR 곡선 왜곡을 줄이기 위해 연속 이탈 강도를 미세하게 가산합니다.
     tie_break = 0.01 * np.clip(-(v17 + v14 + v12) / 30.0, 0.0, 1.0)
     return np.clip(score + tie_break, 0.0, 1.0).astype(np.float32)
 
 
 def _rule_score_paysim(X: np.ndarray, feature_cols: list[str], *, use_balance: bool) -> np.ndarray:
-    """PaySim 도메인 휴리스틱 규칙 점수 (잔액 포함/미포함 트랙에 맞춰 분리)."""
     idx = {c: i for i, c in enumerate(feature_cols)}
     amt_log = X[:, idx["amount_log1p"]]
     is_tr = X[:, idx["type_is_transfer"]]
@@ -145,25 +137,25 @@ def _tune_lightgbm_optuna(
     X_va: np.ndarray,
     y_va: np.ndarray,
     *,
-    scale_pos_weight: float,
     n_trials: int,
     seed: int = RANDOM_SEED,
 ) -> dict[str, Any]:
-    """Optuna로 검증셋(VAL) PR-AUC를 최대화하는 LightGBM 하이퍼파라미터를 탐색합니다."""
     sampler = optuna.samplers.TPESampler(seed=seed)
 
     def objective(trial: optuna.Trial) -> float:
         params = {
-            "num_leaves": trial.suggest_int("num_leaves", 15, 63),
-            "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
-            "min_child_samples": trial.suggest_int("min_child_samples", 20, 150),
-            "subsample": trial.suggest_float("subsample", 0.7, 1.0),
-            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.7, 1.0),
-            "reg_lambda": trial.suggest_float("reg_lambda", 0.1, 10.0, log=True),
+            "num_leaves": trial.suggest_int("num_leaves", 15, 95),
+            "learning_rate": trial.suggest_float("learning_rate", 0.015, 0.10, log=True),
+            "min_child_samples": trial.suggest_int("min_child_samples", 20, 200),
+            "subsample": trial.suggest_float("subsample", 0.65, 1.0),
+            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.65, 1.0),
+            "reg_alpha": trial.suggest_float("reg_alpha", 1e-3, 10.0, log=True),
+            "reg_lambda": trial.suggest_float("reg_lambda", 0.1, 20.0, log=True),
+            "scale_pos_weight": trial.suggest_float("scale_pos_weight", 1.0, 25.0, log=True),
         }
         model = lgb.LGBMClassifier(
-            n_estimators=400,
-            scale_pos_weight=scale_pos_weight,
+            n_estimators=700,
+            metric="average_precision",
             subsample_freq=1,
             n_jobs=4,
             random_state=seed,
@@ -174,7 +166,7 @@ def _tune_lightgbm_optuna(
             X_tr,
             y_tr,
             eval_set=[(X_va, y_va)],
-            callbacks=[lgb.early_stopping(30, verbose=False)],
+            callbacks=[lgb.early_stopping(40, verbose=False)],
         )
         val_prob = model.predict_proba(X_va)[:, 1]
         return float(average_precision_score(y_va, val_prob))
@@ -182,6 +174,105 @@ def _tune_lightgbm_optuna(
     study = optuna.create_study(direction="maximize", sampler=sampler)
     study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
     return dict(study.best_params)
+
+
+def _tune_xgboost_optuna(
+    X_tr: np.ndarray,
+    y_tr: np.ndarray,
+    X_va: np.ndarray,
+    y_va: np.ndarray,
+    *,
+    n_trials: int,
+    seed: int = RANDOM_SEED,
+) -> dict[str, Any]:
+    sampler = optuna.samplers.TPESampler(seed=seed + 17)
+
+    def objective(trial: optuna.Trial) -> float:
+        params = {
+            "max_depth": trial.suggest_int("max_depth", 3, 8),
+            "learning_rate": trial.suggest_float("learning_rate", 0.015, 0.10, log=True),
+            "min_child_weight": trial.suggest_float("min_child_weight", 1.0, 30.0, log=True),
+            "subsample": trial.suggest_float("subsample", 0.65, 1.0),
+            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.65, 1.0),
+            "reg_alpha": trial.suggest_float("reg_alpha", 1e-3, 10.0, log=True),
+            "reg_lambda": trial.suggest_float("reg_lambda", 0.5, 20.0, log=True),
+            "max_delta_step": trial.suggest_float("max_delta_step", 0.0, 5.0),
+            "scale_pos_weight": trial.suggest_float("scale_pos_weight", 1.0, 25.0, log=True),
+        }
+        model = xgb.XGBClassifier(
+            n_estimators=700,
+            tree_method="hist",
+            eval_metric="aucpr",
+            early_stopping_rounds=40,
+            n_jobs=4,
+            random_state=seed,
+            **params,
+        )
+        model.fit(X_tr, y_tr, eval_set=[(X_va, y_va)], verbose=False)
+        val_prob = model.predict_proba(X_va)[:, 1]
+        return float(average_precision_score(y_va, val_prob))
+
+    study = optuna.create_study(direction="maximize", sampler=sampler)
+    study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
+    return dict(study.best_params)
+
+
+def _tune_catboost_optuna(
+    X_tr: np.ndarray,
+    y_tr: np.ndarray,
+    X_va: np.ndarray,
+    y_va: np.ndarray,
+    *,
+    n_trials: int,
+    seed: int = RANDOM_SEED,
+) -> dict[str, Any]:
+    sampler = optuna.samplers.TPESampler(seed=seed + 31)
+
+    def objective(trial: optuna.Trial) -> float:
+        params = {
+            "depth": trial.suggest_int("depth", 4, 8),
+            "learning_rate": trial.suggest_float("learning_rate", 0.02, 0.12, log=True),
+            "l2_leaf_reg": trial.suggest_float("l2_leaf_reg", 1.0, 20.0, log=True),
+            "scale_pos_weight": trial.suggest_float("scale_pos_weight", 1.0, 25.0, log=True),
+        }
+        model = CatBoostClassifier(
+            iterations=600,
+            loss_function="Logloss",
+            eval_metric="PRAUC",
+            thread_count=4,
+            random_seed=seed,
+            verbose=0,
+            **params,
+        )
+        model.fit(X_tr, y_tr, eval_set=(X_va, y_va), early_stopping_rounds=40, verbose=False)
+        val_prob = model.predict_proba(X_va)[:, 1]
+        return float(average_precision_score(y_va, val_prob))
+
+    study = optuna.create_study(direction="maximize", sampler=sampler)
+    study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
+    return dict(study.best_params)
+
+
+def _optimize_blend_weights(
+    y_val: np.ndarray,
+    p_lgb: np.ndarray,
+    p_xgb: np.ndarray,
+    p_cb: np.ndarray,
+) -> tuple[float, float, float, float]:
+    best_ap = -1.0
+    best_w = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+    steps = np.linspace(0.0, 1.0, 21)
+    for w1 in steps:
+        for w2 in steps:
+            if w1 + w2 > 1.0 + 1e-9:
+                continue
+            w3 = max(0.0, 1.0 - w1 - w2)
+            blend = w1 * p_lgb + w2 * p_xgb + w3 * p_cb
+            ap = float(average_precision_score(y_val, blend))
+            if ap > best_ap:
+                best_ap = ap
+                best_w = (float(w1), float(w2), float(w3))
+    return best_w[0], best_w[1], best_w[2], best_ap
 
 
 def _evaluate_and_log(
@@ -198,7 +289,6 @@ def _evaluate_and_log(
     extra_params: dict[str, Any] | None = None,
     train_note: str = "전체 Train 100% 사용",
 ) -> dict[str, Any]:
-    """VAL에서 임계치를 찾고 TEST 최종 지표를 계산한 뒤 MLflow에 기록합니다."""
     val_pr_auc = float(average_precision_score(y_val, val_scores))
     thrs = find_optimal_thresholds(y_val, val_scores, cost_fn=100.0, cost_fp=5.0)
     metrics = compute_classification_metrics(
@@ -232,19 +322,20 @@ def _evaluate_and_log(
                 **{f"hp_{k}": v for k, v in (extra_params or {}).items()},
             }
         )
-        numeric_metrics = {
-            "val_pr_auc": record["val_pr_auc"],
-            "test_pr_auc": record["pr_auc"],
-            "test_roc_auc": record["roc_auc"],
-            "recall_at_fpr_1pct": record["recall_at_fpr_1pct"],
-            "precision_at_fpr_1pct": record["precision_at_fpr_1pct"],
-            "recall_at_fpr_0_5pct": record["recall_at_fpr_0_5pct"],
-            "f1_at_val_threshold": record["f1_at_val_threshold"],
-            "expected_cost_per_10k_tx": record["expected_cost_per_10k_tx"],
-            "train_time_sec": record["train_time_sec"],
-            "single_p99_ms": latency_info["p99_ms"],
-        }
-        mlflow.log_metrics(numeric_metrics)
+        mlflow.log_metrics(
+            {
+                "val_pr_auc": record["val_pr_auc"],
+                "test_pr_auc": record["pr_auc"],
+                "test_roc_auc": record["roc_auc"],
+                "recall_at_fpr_1pct": record["recall_at_fpr_1pct"],
+                "precision_at_fpr_1pct": record["precision_at_fpr_1pct"],
+                "recall_at_fpr_0_5pct": record["recall_at_fpr_0_5pct"],
+                "f1_at_val_threshold": record["f1_at_val_threshold"],
+                "expected_cost_per_10k_tx": record["expected_cost_per_10k_tx"],
+                "train_time_sec": record["train_time_sec"],
+                "single_p99_ms": latency_info["p99_ms"],
+            }
+        )
 
     print(
         f"  [{model_name:22s}] val_PR={val_pr_auc:.5f} | test_PR={metrics['pr_auc']:.5f} "
@@ -263,13 +354,17 @@ def _run_track(
     target_col: str,
     rule_fn: Callable[[np.ndarray, list[str]], np.ndarray],
     include_pytorch: bool,
-    optuna_trials: int,
+    lgb_xgb_trials: int,
+    cb_trials: int,
     hpo_max_neg: int | None,
     iso_max_neg: int | None,
     pt_max_neg: int | None,
+    pt_epochs: int,
+    pt_hidden: int,
+    pt_batch_size: int,
+    pt_max_pos_weight: float,
     artifact_prefix: str,
 ) -> dict[str, Any]:
-    """단일 평가 트랙에서 후보 모델들을 동일한 분할·지표로 비교합니다."""
     print(f"\n================ [{track_name}] 벤치마크 시작 (피처 {len(feature_cols)}개) ================")
     tr_df = pd.read_parquet(data_dir / "train.parquet", columns=feature_cols + [target_col])
     va_df = pd.read_parquet(data_dir / "val.parquet", columns=feature_cols + [target_col])
@@ -285,17 +380,14 @@ def _run_track(
     del tr_df, va_df, te_df
     gc.collect()
 
-    pos_cnt = max(1, int(y_train.sum()))
-    neg_cnt = max(1, int(len(y_train) - pos_cnt))
-    # 불균형 보정 가중치를 원본 비율 그대로 쓰되 폭주를 막기 위해 sqrt/상한을 적절히 둡니다.
-    spw_raw = neg_cnt / pos_cnt
-    spw_tree = min(100.0, float(spw_raw))
-
+    neg_cnt = max(1, int(len(y_train) - int(y_train.sum())))
     latency_samples = X_test[:512]
     results: list[dict[str, Any]] = []
     fitted_gbdt: dict[str, Any] = {}
+    val_probs: dict[str, np.ndarray] = {}
+    test_probs: dict[str, np.ndarray] = {}
 
-    # 1. 도메인 규칙 베이스라인 (Rule-Only)
+    # 1. 도메인 규칙
     t0 = time.perf_counter()
     val_rule = rule_fn(X_val, feature_cols)
     test_rule = rule_fn(X_test, feature_cols)
@@ -316,7 +408,7 @@ def _run_track(
         )
     )
 
-    # 2. 비지도 이상탐지 (IsolationForest) — v1 기본 모델과 공정 비교
+    # 2. 비지도 IsolationForest
     if iso_max_neg is not None and neg_cnt > iso_max_neg:
         X_iso, _ = _stratified_subsample(X_train, y_train, max_neg=iso_max_neg)
         iso_note = f"결정적 샘플링(사기 전체 + 정상 {iso_max_neg:,}건)"
@@ -333,12 +425,9 @@ def _run_track(
     )
     iso_pipe.fit(X_iso)
     t_iso = time.perf_counter() - t0
-    # decision_function은 정상일수록 높고 이상일수록 낮으므로 부호를 뒤집어 0~1 점수로 변환합니다.
     val_iso = _sigmoid(-iso_pipe.decision_function(X_val) * 6.0)
     test_iso = _sigmoid(-iso_pipe.decision_function(X_test) * 6.0)
-    lat_iso = benchmark_single_row_latency(
-        lambda x: iso_pipe.decision_function(x), latency_samples, n_iters=200
-    )
+    lat_iso = benchmark_single_row_latency(lambda x: iso_pipe.decision_function(x), latency_samples, n_iters=200)
     results.append(
         _evaluate_and_log(
             track_name=track_name,
@@ -354,7 +443,7 @@ def _run_track(
         )
     )
 
-    # 3. 선형 베이스라인 (LogisticRegression)
+    # 3. 선형 LogisticRegression
     t0 = time.perf_counter()
     lr_pipe = Pipeline(
         [
@@ -381,24 +470,17 @@ def _run_track(
         )
     )
 
-    # 4. LightGBM + Optuna HPO (VAL PR-AUC 기준 탐색 후 전체 Train 재학습)
     if hpo_max_neg is not None and neg_cnt > hpo_max_neg:
         X_hpo, y_hpo = _stratified_subsample(X_train, y_train, max_neg=hpo_max_neg)
     else:
         X_hpo, y_hpo = X_train, y_train
 
+    # 4. LightGBM (Optuna, scale_pos_weight 포함 탐색 -> 전체 Train 재학습)
     t0 = time.perf_counter()
-    best_lgb_params = _tune_lightgbm_optuna(
-        X_hpo,
-        y_hpo,
-        X_val,
-        y_val,
-        scale_pos_weight=spw_tree,
-        n_trials=optuna_trials,
-    )
+    best_lgb_params = _tune_lightgbm_optuna(X_hpo, y_hpo, X_val, y_val, n_trials=lgb_xgb_trials)
     lgb_model = lgb.LGBMClassifier(
-        n_estimators=800,
-        scale_pos_weight=spw_tree,
+        n_estimators=1200,
+        metric="average_precision",
         subsample_freq=1,
         n_jobs=4,
         random_state=RANDOM_SEED,
@@ -409,13 +491,15 @@ def _run_track(
         X_train,
         y_train,
         eval_set=[(X_val, y_val)],
-        callbacks=[lgb.early_stopping(50, verbose=False)],
+        callbacks=[lgb.early_stopping(60, verbose=False)],
     )
     t_lgb = time.perf_counter() - t0
     val_lgb = lgb_model.predict_proba(X_val)[:, 1]
     test_lgb = lgb_model.predict_proba(X_test)[:, 1]
     lat_lgb = benchmark_single_row_latency(lambda x: lgb_model.predict_proba(x), latency_samples, n_iters=400)
     fitted_gbdt["lightgbm"] = lgb_model
+    val_probs["lightgbm"] = val_lgb
+    test_probs["lightgbm"] = test_lgb
     results.append(
         _evaluate_and_log(
             track_name=track_name,
@@ -427,26 +511,22 @@ def _run_track(
             test_scores=test_lgb,
             train_sec=t_lgb,
             latency_info=lat_lgb,
-            extra_params=best_lgb_params,
-            train_note=f"Optuna {optuna_trials}회 탐색 후 전체 Train 100% 재학습",
+            extra_params={k: round(float(v), 5) if isinstance(v, float) else v for k, v in best_lgb_params.items()},
+            train_note=f"Optuna {lgb_xgb_trials}회 탐색 후 전체 Train 100% 재학습",
         )
     )
 
-    # 5. XGBoost (hist 트리, 조기 종료)
+    # 5. XGBoost (Optuna, scale_pos_weight 포함 탐색 -> 전체 Train 재학습)
     t0 = time.perf_counter()
+    best_xgb_params = _tune_xgboost_optuna(X_hpo, y_hpo, X_val, y_val, n_trials=lgb_xgb_trials)
     xgb_model = xgb.XGBClassifier(
-        n_estimators=700,
-        learning_rate=0.05,
-        max_depth=6,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        reg_lambda=1.0,
-        scale_pos_weight=spw_tree,
+        n_estimators=1200,
         tree_method="hist",
         eval_metric="aucpr",
-        early_stopping_rounds=50,
+        early_stopping_rounds=60,
         n_jobs=4,
         random_state=RANDOM_SEED,
+        **best_xgb_params,
     )
     xgb_model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
     t_xgb = time.perf_counter() - t0
@@ -454,6 +534,8 @@ def _run_track(
     test_xgb = xgb_model.predict_proba(X_test)[:, 1]
     lat_xgb = benchmark_single_row_latency(lambda x: xgb_model.predict_proba(x), latency_samples, n_iters=400)
     fitted_gbdt["xgboost"] = xgb_model
+    val_probs["xgboost"] = val_xgb
+    test_probs["xgboost"] = test_xgb
     results.append(
         _evaluate_and_log(
             track_name=track_name,
@@ -465,29 +547,34 @@ def _run_track(
             test_scores=test_xgb,
             train_sec=t_xgb,
             latency_info=lat_xgb,
-            extra_params={"max_depth": 6, "learning_rate": 0.05, "best_iteration": int(xgb_model.best_iteration)},
+            extra_params={
+                **{k: round(float(v), 5) if isinstance(v, float) else v for k, v in best_xgb_params.items()},
+                "best_iteration": int(xgb_model.best_iteration),
+            },
+            train_note=f"Optuna {lgb_xgb_trials}회 탐색 후 전체 Train 100% 재학습",
         )
     )
 
-    # 6. CatBoost (대칭 트리, 자동 클래스 가중치)
+    # 6. CatBoost (Optuna, scale_pos_weight 포함 탐색 -> 전체 Train 재학습)
     t0 = time.perf_counter()
+    best_cb_params = _tune_catboost_optuna(X_hpo, y_hpo, X_val, y_val, n_trials=cb_trials)
     cb_model = CatBoostClassifier(
-        iterations=600,
-        learning_rate=0.06,
-        depth=6,
+        iterations=1000,
         loss_function="Logloss",
         eval_metric="PRAUC",
-        auto_class_weights="Balanced",
         thread_count=4,
         random_seed=RANDOM_SEED,
         verbose=0,
+        **best_cb_params,
     )
-    cb_model.fit(X_train, y_train, eval_set=(X_val, y_val), early_stopping_rounds=50, verbose=False)
+    cb_model.fit(X_train, y_train, eval_set=(X_val, y_val), early_stopping_rounds=60, verbose=False)
     t_cb = time.perf_counter() - t0
     val_cb = cb_model.predict_proba(X_val)[:, 1]
     test_cb = cb_model.predict_proba(X_test)[:, 1]
     lat_cb = benchmark_single_row_latency(lambda x: cb_model.predict_proba(x), latency_samples, n_iters=400)
     fitted_gbdt["catboost"] = cb_model
+    val_probs["catboost"] = val_cb
+    test_probs["catboost"] = test_cb
     results.append(
         _evaluate_and_log(
             track_name=track_name,
@@ -499,32 +586,38 @@ def _run_track(
             test_scores=test_cb,
             train_sec=t_cb,
             latency_info=lat_cb,
-            extra_params={"depth": 6, "learning_rate": 0.06, "best_iteration": int(cb_model.get_best_iteration())},
+            extra_params={
+                **{k: round(float(v), 5) if isinstance(v, float) else v for k, v in best_cb_params.items()},
+                "best_iteration": int(cb_model.get_best_iteration()),
+            },
+            train_note=f"Optuna {cb_trials}회 탐색 후 전체 Train 100% 재학습",
         )
     )
 
-    # 7. PyTorch TabularResNet (딥러닝 대표 후보 — CPU 실행, GPU 풀 학습 노트북 별도 제공)
+    # 7. PyTorch TabularResNet (확장 학습)
     pt_model_path: str | None = None
     if include_pytorch:
         if pt_max_neg is not None and neg_cnt > pt_max_neg:
             X_pt, y_pt = _stratified_subsample(X_train, y_train, max_neg=pt_max_neg)
-            pt_note = f"CPU 샘플링(사기 전체 + 정상 {pt_max_neg:,}건); 전체 167만 건은 GPU 노트북 제공"
+            pt_note = f"CPU 샘플링(사기 전체 + 정상 {pt_max_neg:,}건, {pt_epochs}에폭)"
         else:
             X_pt, y_pt = X_train, y_train
-            pt_note = "전체 Train 100% 사용 (CPU)"
+            pt_note = f"전체 Train 100% 사용 (CPU, {pt_epochs}에폭)"
 
         t0 = time.perf_counter()
         pt_clf = PyTorchFraudClassifier(
             in_features=len(feature_cols),
-            hidden_dim=128,
-            dropout=0.2,
-            lr=1e-3,
-            batch_size=1024,
-            epochs=12,
-            patience=4,
+            hidden_dim=pt_hidden,
+            dropout=0.25,
+            lr=8e-4,
+            weight_decay=3e-4,
+            batch_size=pt_batch_size,
+            epochs=pt_epochs,
+            patience=7,
+            max_pos_weight=pt_max_pos_weight,
             seed=RANDOM_SEED,
         )
-        pt_clf.fit(X_pt, y_pt, X_val, y_val, verbose=True)
+        pt_clf.fit(X_pt, y_pt, X_val, y_val, verbose=False)
         t_pt = time.perf_counter() - t0
         val_pt = pt_clf.predict_proba(X_val)
         test_pt = pt_clf.predict_proba(X_test)
@@ -540,7 +633,7 @@ def _run_track(
                 test_scores=test_pt,
                 train_sec=t_pt,
                 latency_info=lat_pt,
-                extra_params={"hidden_dim": 128, "epochs_ran": len(pt_clf.history)},
+                extra_params={"hidden_dim": pt_hidden, "epochs_ran": len(pt_clf.history), "max_pos_weight": pt_max_pos_weight},
                 train_note=pt_note,
             )
         )
@@ -549,10 +642,31 @@ def _run_track(
             pt_clf.save(save_pt)
             pt_model_path = str(save_pt)
 
-    # 테스트셋 누수 방지를 위해 반드시 검증셋(VAL) PR-AUC 기준으로 우승 모델을 선정합니다.
-    best_overall = max(results, key=lambda r: r["val_pr_auc"])
+    # 8. GBDT 3종 블렌드 앙상블 (VAL PR-AUC 기준 가중치 탐색)
+    w_l, w_x, w_c, _ = _optimize_blend_weights(y_val, val_lgb, val_xgb, val_cb)
+    val_blend = w_l * val_lgb + w_x * val_xgb + w_c * val_cb
+    test_blend = w_l * test_lgb + w_x * test_xgb + w_c * test_cb
+    blend_p99 = round(lat_lgb["p99_ms"] * (w_l > 0) + lat_xgb["p99_ms"] * (w_x > 0) + lat_cb["p99_ms"] * (w_c > 0), 4)
+    results.append(
+        _evaluate_and_log(
+            track_name=track_name,
+            model_name="gbdt_blend_ensemble",
+            family="Ensemble",
+            y_val=y_val,
+            val_scores=val_blend,
+            y_test=y_test,
+            test_scores=test_blend,
+            train_sec=0.05,
+            latency_info={"p50_ms": blend_p99, "p95_ms": blend_p99, "p99_ms": blend_p99, "mean_ms": blend_p99},
+            extra_params={"w_lgb": round(w_l, 2), "w_xgb": round(w_x, 2), "w_cb": round(w_c, 2)},
+            train_note="VAL PR-AUC 기준 3종 가중 평균",
+        )
+    )
+
+    # 단일 ONNX 서빙 호환성을 위해 단일 GBDT 최고 모델과 전체(앙상블 포함) 최고 모델을 함께 기록
     gbdt_results = [r for r in results if r["family"] == "GBDT"]
     best_gbdt = max(gbdt_results, key=lambda r: r["val_pr_auc"])
+    best_overall = max(results, key=lambda r: r["val_pr_auc"])
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     gbdt_artifact_path = MODELS_DIR / f"best_{artifact_prefix}.joblib"
@@ -570,8 +684,8 @@ def _run_track(
     )
 
     print(
-        f"  => [{track_name}] VAL PR-AUC 우승 모델: {best_overall['model']} "
-        f"(val_PR={best_overall['val_pr_auc']:.5f}, test_PR={best_overall['pr_auc']:.5f})"
+        f"  => [{track_name}] 단일 GBDT 선정: {best_gbdt['model']} (val_PR={best_gbdt['val_pr_auc']:.5f}, test_PR={best_gbdt['pr_auc']:.5f}) | "
+        f"전체 최고: {best_overall['model']} (val_PR={best_overall['val_pr_auc']:.5f}, test_PR={best_overall['pr_auc']:.5f})"
     )
 
     return {
@@ -582,7 +696,8 @@ def _run_track(
         "val_rows": int(len(X_val)),
         "test_rows": int(len(X_test)),
         "test_fraud_count": int(y_test.sum()),
-        "best_model": best_overall["model"],
+        "best_model": best_gbdt["model"],
+        "best_overall_model": best_overall["model"],
         "best_gbdt_model": best_gbdt["model"],
         "best_gbdt_artifact": str(gbdt_artifact_path),
         "pytorch_artifact": pt_model_path,
@@ -596,7 +711,6 @@ def main() -> None:
 
     mlruns_dir = REPO_ROOT / "mlruns"
     mlruns_dir.mkdir(parents=True, exist_ok=True)
-    # MLflow 3.x는 file:// 백엔드가 제한되므로 SQLite 트래킹 DB를 사용합니다 (.gitignore 대상).
     mlflow_uri = f"sqlite:///{mlruns_dir / 'mlflow.db'}"
     mlflow.set_tracking_uri(mlflow_uri)
     mlflow.set_experiment("finguard-phase2-model-benchmark")
@@ -606,7 +720,6 @@ def main() -> None:
 
     tracks: dict[str, Any] = {}
 
-    # 트랙 1: 실제 유럽 카드 사기 (전체 100% 학습/평가)
     tracks["ulb_real_world"] = _run_track(
         track_name="ulb_real_world",
         data_dir=DATA_DIR / "ulb",
@@ -614,15 +727,19 @@ def main() -> None:
         target_col=ulb_meta["target_col"],
         rule_fn=_rule_score_ulb,
         include_pytorch=True,
-        optuna_trials=10,
+        lgb_xgb_trials=24,
+        cb_trials=12,
         hpo_max_neg=None,
         iso_max_neg=None,
         pt_max_neg=None,
+        pt_epochs=28,
+        pt_hidden=192,
+        pt_batch_size=512,
+        pt_max_pos_weight=8.0,
         artifact_prefix="ulb",
     )
     gc.collect()
 
-    # 트랙 2: PaySim 누수 차단 사전 피처 20개 (전체 167만 Train / 55만 Test)
     tracks["paysim_strict_pre_tx"] = _run_track(
         track_name="paysim_strict_pre_tx",
         data_dir=DATA_DIR / "paysim",
@@ -630,26 +747,35 @@ def main() -> None:
         target_col=ps_meta["target_col"],
         rule_fn=lambda X, cols: _rule_score_paysim(X, cols, use_balance=True),
         include_pytorch=True,
-        optuna_trials=8,
-        hpo_max_neg=300_000,
+        lgb_xgb_trials=10,
+        cb_trials=6,
+        hpo_max_neg=350_000,
         iso_max_neg=200_000,
-        pt_max_neg=150_000,
+        pt_max_neg=250_000,
+        pt_epochs=20,
+        pt_hidden=128,
+        pt_batch_size=1024,
+        pt_max_pos_weight=10.0,
         artifact_prefix="paysim_strict",
     )
     gc.collect()
 
-    # 트랙 3: PaySim 잔액 피처 완전 배제 Ablation (순수 행동·시간·금액 13개)
     tracks["paysim_behavior_only"] = _run_track(
         track_name="paysim_behavior_only",
         data_dir=DATA_DIR / "paysim",
         feature_cols=PAYSIM_BEHAVIOR_ONLY_FEATURES,
         target_col=ps_meta["target_col"],
         rule_fn=lambda X, cols: _rule_score_paysim(X, cols, use_balance=False),
-        include_pytorch=False,
-        optuna_trials=6,
-        hpo_max_neg=300_000,
+        include_pytorch=True,
+        lgb_xgb_trials=18,
+        cb_trials=10,
+        hpo_max_neg=400_000,
         iso_max_neg=200_000,
-        pt_max_neg=None,
+        pt_max_neg=350_000,
+        pt_epochs=22,
+        pt_hidden=192,
+        pt_batch_size=1024,
+        pt_max_pos_weight=10.0,
         artifact_prefix="paysim_behavior",
     )
 
@@ -667,6 +793,7 @@ def main() -> None:
     manifest = {
         k: {
             "best_model": v["best_model"],
+            "best_overall_model": v["best_overall_model"],
             "best_gbdt_model": v["best_gbdt_model"],
             "best_gbdt_artifact": v["best_gbdt_artifact"],
             "pytorch_artifact": v["pytorch_artifact"],

@@ -25,6 +25,8 @@ from app.models import Account
 from app.streaming.consumer import TransferEventConsumer
 from app.streaming.producer import TransferEventProducer
 
+import json
+
 ROOT_DIR = Path(__file__).resolve().parents[1]
 PG_URL = os.getenv(
     "FINGUARD_TEST_PG_URL",
@@ -32,7 +34,22 @@ PG_URL = os.getenv(
 )
 REDIS_URL = os.getenv("FINGUARD_TEST_REDIS_URL", "redis://127.0.0.1:6379/0")
 KAFKA_BOOTSTRAP = os.getenv("FINGUARD_TEST_KAFKA_BOOTSTRAP", "127.0.0.1:19092")
-ONNX_MODEL_PATH = ROOT_DIR / "models" / "paysim_behavior_only__catboost.onnx"
+
+
+def _resolve_behavior_onnx_path() -> Path:
+    serving_json = ROOT_DIR / "docs" / "artifacts" / "phase2_serving_benchmark.json"
+    if serving_json.is_file():
+        try:
+            data = json.loads(serving_json.read_text(encoding="utf-8"))
+            rel = data.get("paysim_behavior_only", {}).get("onnx_file")
+            if rel:
+                return ROOT_DIR / rel
+        except Exception:
+            pass
+    return ROOT_DIR / "models" / "paysim_behavior_only__catboost.onnx"
+
+
+ONNX_MODEL_PATH = _resolve_behavior_onnx_path()
 
 
 class _StubApproveFds:
