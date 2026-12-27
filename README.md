@@ -132,10 +132,12 @@ PYTHONPATH=backend .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 .venv/bin/python -m ml.features.pipeline
 ```
 
-## Phase 2: 7종 모델 비교, ONNX 서빙, SHAP, PSI
+## Phase 2: 최대 8종 모델 비교, ONNX 서빙, SHAP, PSI
 
-같은 시간순 분할에서 3개 트랙(ULB 실제 카드 사기, PaySim 사전 잔액 포함, PaySim 잔액 제거 Ablation)으로 최대 7종 모델을 비교하고, MLflow, Optuna, ONNX Runtime, SHAP, PSI 결과를 기록했습니다.
+같은 시간순 분할에서 3개 트랙(ULB 실제 카드 사기, PaySim 사전 잔액 포함, PaySim 잔액·`day_of_month` 제거 Ablation)으로 최대 8종 모델(규칙, 비지도, 선형, Optuna GBDT 3종, PyTorch TabularResNet, GBDT 블렌드 앙상블)을 비교하고, MLflow, Optuna, ONNX Runtime, SHAP, PSI 결과를 기록했습니다.
 
+- `ulb_real_world`: `xgboost` 선정 (`VAL PR-AUC 0.78978 -> 0.79168`, `ROC-AUC 0.98699`, `Cost/10k 306.34`, ONNX `p99 0.0622ms`).
+- `paysim_behavior_only`: `day_of_month` 제거 및 `scale_pos_weight` 탐색으로 `lightgbm`이 `TEST PR-AUC 0.24026 -> 0.53255`로 개선되었고, 우승 `catboost`는 `TEST PR-AUC 0.52917 -> 0.55316`, `Rec@1%FPR 0.6235`, 예측 점수 `PSI 0.11331 -> 0.00656(안정)`(경보·주의 피처 `0개`)을 기록했습니다.
 - 벤치마크 리포트: [`docs/BENCHMARK-phase2-report.md`](docs/BENCHMARK-phase2-report.md)
 - 모델/런타임 선정 기록: [`docs/ADR-002-model-selection.md`](docs/ADR-002-model-selection.md)
 - RTX 4060 Ti / Colab GPU 학습 노트북: [`notebooks/train_pytorch_gpu.ipynb`](notebooks/train_pytorch_gpu.ipynb)
@@ -144,7 +146,7 @@ PYTHONPATH=backend .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 # ML 선택 의존성 설치
 uv pip install --python .venv/bin/python -e ".[ml]"
 
-# 3개 트랙 x 최대 7종 모델 벤치마크 (MLflow SQLite: mlruns/mlflow.db)
+# 3개 트랙 x 최대 8종 모델 벤치마크 (MLflow SQLite: mlruns/mlflow.db)
 .venv/bin/python -m ml.training.benchmark
 
 # 우승 모델 ONNX 변환 및 Python Native vs ONNX Runtime 레이턴시 비교

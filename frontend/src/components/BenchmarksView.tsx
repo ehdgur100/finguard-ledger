@@ -113,7 +113,7 @@ export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
         <section className="panel">
           <div className="panel-header wrap-header">
             <div>
-              <h2 className="panel-title">Phase 2: 트랙별 7종 모델 정량 비교</h2>
+              <h2 className="panel-title">Phase 2: 트랙별 최대 8종 모델 정량 비교</h2>
               <p className="panel-sub">
                 {TRACK_LABELS[activeTrackKey]?.desc ?? activeTrackKey} · 선정 기준: VAL PR-AUC (테스트 {activeTrack.test_rows.toLocaleString('ko-KR')}건, 사기 {activeTrack.test_fraud_count.toLocaleString('ko-KR')}건)
               </p>
