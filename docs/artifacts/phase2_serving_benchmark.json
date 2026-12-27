@@ -1,0 +1,90 @@
+{
+  "ulb_real_world": {
+    "track": "ulb_real_world",
+    "model_name": "xgboost",
+    "onnx_file": "models/ulb_real_world__xgboost.onnx",
+    "onnx_size_kb": 503.51,
+    "max_abs_diff_vs_native": 1e-07,
+    "parity_passed": true,
+    "single_row_native": {
+      "p50_ms": 0.1781,
+      "p95_ms": 0.2695,
+      "p99_ms": 0.4183
+    },
+    "single_row_onnx": {
+      "p50_ms": 0.0477,
+      "p95_ms": 0.0933,
+      "p99_ms": 0.115
+    },
+    "single_p99_speedup": 3.64,
+    "batch512_native_rows_per_sec": 745554.0,
+    "batch512_onnx_rows_per_sec": 116434.7,
+    "batch512_speedup": 0.16
+  },
+  "paysim_strict_pre_tx": {
+    "track": "paysim_strict_pre_tx",
+    "model_name": "xgboost",
+    "onnx_file": "models/paysim_strict_pre_tx__xgboost.onnx",
+    "onnx_size_kb": 2.61,
+    "max_abs_diff_vs_native": 1e-07,
+    "parity_passed": true,
+    "single_row_native": {
+      "p50_ms": 0.0873,
+      "p95_ms": 0.1361,
+      "p99_ms": 0.1775
+    },
+    "single_row_onnx": {
+      "p50_ms": 0.0122,
+      "p95_ms": 0.0198,
+      "p99_ms": 0.0444
+    },
+    "single_p99_speedup": 4.0,
+    "batch512_native_rows_per_sec": 3947034.2,
+    "batch512_onnx_rows_per_sec": 15547990.8,
+    "batch512_speedup": 3.94
+  },
+  "paysim_behavior_only": {
+    "track": "paysim_behavior_only",
+    "model_name": "catboost",
+    "onnx_file": "models/paysim_behavior_only__catboost.onnx",
+    "onnx_size_kb": 572.96,
+    "max_abs_diff_vs_native": 1e-07,
+    "parity_passed": true,
+    "single_row_native": {
+      "p50_ms": 0.2097,
+      "p95_ms": 0.3059,
+      "p99_ms": 0.3764
+    },
+    "single_row_onnx": {
+      "p50_ms": 0.0392,
+      "p95_ms": 0.075,
+      "p99_ms": 0.1113
+    },
+    "single_p99_speedup": 3.38,
+    "batch512_native_rows_per_sec": 1871881.4,
+    "batch512_onnx_rows_per_sec": 331381.4,
+    "batch512_speedup": 0.18
+  },
+  "ulb_pytorch_tabular_resnet": {
+    "track": "ulb_pytorch",
+    "model_name": "pytorch_tabular_resnet",
+    "onnx_file": "models/ulb_real_world__pytorch_tabular_resnet.onnx",
+    "onnx_size_kb": 287.24,
+    "max_abs_diff_vs_native": 1e-07,
+    "parity_passed": true,
+    "single_row_native": {
+      "p50_ms": 0.588,
+      "p95_ms": 0.7258,
+      "p99_ms": 2.09
+    },
+    "single_row_onnx": {
+      "p50_ms": 0.0876,
+      "p95_ms": 0.1437,
+      "p99_ms": 0.1762
+    },
+    "single_p99_speedup": 11.86,
+    "batch512_native_rows_per_sec": 356916.1,
+    "batch512_onnx_rows_per_sec": 454254.9,
+    "batch512_speedup": 1.27
+  }
+}

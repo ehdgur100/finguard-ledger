@@ -1,0 +1,879 @@
+{
+  "experiment": "finguard-phase2-model-benchmark",
+  "mlflow_tracking_uri": "sqlite:////home/antigravity/finguard-ledger/mlruns/mlflow.db",
+  "cost_assumptions": {
+    "fn_cost": 100.0,
+    "fp_cost": 5.0
+  },
+  "selection_metric": "val_pr_auc",
+  "tracks": {
+    "ulb_real_world": {
+      "track": "ulb_real_world",
+      "feature_count": 35,
+      "feature_cols": [
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V11",
+        "V12",
+        "V13",
+        "V14",
+        "V15",
+        "V16",
+        "V17",
+        "V18",
+        "V19",
+        "V20",
+        "V21",
+        "V22",
+        "V23",
+        "V24",
+        "V25",
+        "V26",
+        "V27",
+        "V28",
+        "amount_log1p",
+        "amount_zscore_train",
+        "hour_of_day",
+        "is_night_hour",
+        "hour_sin",
+        "hour_cos",
+        "time_since_prev_tx_log1p"
+      ],
+      "train_rows": 170884,
+      "val_rows": 56961,
+      "test_rows": 56962,
+      "test_fraud_count": 75,
+      "best_model": "xgboost",
+      "best_gbdt_model": "xgboost",
+      "best_gbdt_artifact": "/home/antigravity/finguard-ledger/models/best_ulb.joblib",
+      "pytorch_artifact": "/home/antigravity/finguard-ledger/models/pytorch_ulb.pt",
+      "models": [
+        {
+          "model": "rule_baseline",
+          "family": "Rule",
+          "val_pr_auc": 0.6417,
+          "pr_auc": 0.6454,
+          "roc_auc": 0.95176,
+          "recall_at_fpr_1pct": 0.85333,
+          "precision_at_fpr_1pct": 0.13704,
+          "recall_at_fpr_0_5pct": 0.8,
+          "threshold_f1": 0.853426,
+          "f1_at_val_threshold": 0.64912,
+          "precision_at_val_threshold": 0.94872,
+          "recall_at_val_threshold": 0.49333,
+          "threshold_cost": 0.351454,
+          "expected_cost_per_10k_tx": 380.96,
+          "confusion_matrix_cost_opt": {
+            "tn": 56853,
+            "fp": 34,
+            "fn": 20,
+            "tp": 55
+          },
+          "train_time_sec": 0.01,
+          "latency_ms": {
+            "p50_ms": 0.0239,
+            "p95_ms": 0.0317,
+            "p99_ms": 0.0518,
+            "mean_ms": 0.0253
+          },
+          "train_note": "도메인 휴리스틱(학습 없음)"
+        },
+        {
+          "model": "isolation_forest",
+          "family": "Unsupervised",
+          "val_pr_auc": 0.03036,
+          "pr_auc": 0.06461,
+          "roc_auc": 0.95434,
+          "recall_at_fpr_1pct": 0.58667,
+          "precision_at_fpr_1pct": 0.07573,
+          "recall_at_fpr_0_5pct": 0.44,
+          "threshold_f1": 0.472544,
+          "f1_at_val_threshold": 0.17054,
+          "precision_at_val_threshold": 0.10577,
+          "recall_at_val_threshold": 0.44,
+          "threshold_cost": 0.692678,
+          "expected_cost_per_10k_tx": 1317.55,
+          "confusion_matrix_cost_opt": {
+            "tn": 56886,
+            "fp": 1,
+            "fn": 75,
+            "tp": 0
+          },
+          "train_time_sec": 1.85,
+          "latency_ms": {
+            "p50_ms": 11.0559,
+            "p95_ms": 12.6843,
+            "p99_ms": 15.5416,
+            "mean_ms": 11.2547
+          },
+          "train_note": "전체 Train 100% 사용"
+        },
+        {
+          "model": "logistic_regression",
+          "family": "Linear",
+          "val_pr_auc": 0.77717,
+          "pr_auc": 0.77891,
+          "roc_auc": 0.98133,
+          "recall_at_fpr_1pct": 0.86667,
+          "precision_at_fpr_1pct": 0.12671,
+          "recall_at_fpr_0_5pct": 0.85333,
+          "threshold_f1": 0.999992,
+          "f1_at_val_threshold": 0.77863,
+          "precision_at_val_threshold": 0.91071,
+          "recall_at_val_threshold": 0.68,
+          "threshold_cost": 0.999856,
+          "expected_cost_per_10k_tx": 351.99,
+          "confusion_matrix_cost_opt": {
+            "tn": 56866,
+            "fp": 21,
+            "fn": 19,
+            "tp": 56
+          },
+          "train_time_sec": 1.3,
+          "latency_ms": {
+            "p50_ms": 0.245,
+            "p95_ms": 0.3157,
+            "p99_ms": 0.431,
+            "mean_ms": 0.2649
+          },
+          "train_note": "전체 Train 100% 사용"
+        },
+        {
+          "model": "lightgbm",
+          "family": "GBDT",
+          "val_pr_auc": 0.77937,
+          "pr_auc": 0.77466,
+          "roc_auc": 0.96288,
+          "recall_at_fpr_1pct": 0.85333,
+          "precision_at_fpr_1pct": 0.18879,
+          "recall_at_fpr_0_5pct": 0.85333,
+          "threshold_f1": 0.881791,
+          "f1_at_val_threshold": 0.8,
+          "precision_at_val_threshold": 0.9,
+          "recall_at_val_threshold": 0.72,
+          "threshold_cost": 0.140723,
+          "expected_cost_per_10k_tx": 352.87,
+          "confusion_matrix_cost_opt": {
+            "tn": 56845,
+            "fp": 42,
+            "fn": 18,
+            "tp": 57
+          },
+          "train_time_sec": 46.11,
+          "latency_ms": {
+            "p50_ms": 0.6481,
+            "p95_ms": 0.7979,
+            "p99_ms": 1.3013,
+            "mean_ms": 0.6835
+          },
+          "train_note": "Optuna 10회 탐색 후 전체 Train 100% 재학습",
+          "best_params": {
+            "num_leaves": 29,
+            "learning_rate": 0.023825041912123594,
+            "min_child_samples": 109,
+            "subsample": 0.8320457481218804,
+            "colsample_bytree": 0.7366114704534336,
+            "reg_lambda": 0.978033701665941
+          }
+        },
+        {
+          "model": "xgboost",
+          "family": "GBDT",
+          "val_pr_auc": 0.78978,
+          "pr_auc": 0.79646,
+          "roc_auc": 0.98163,
+          "recall_at_fpr_1pct": 0.85333,
+          "precision_at_fpr_1pct": 0.2406,
+          "recall_at_fpr_0_5pct": 0.85333,
+          "threshold_f1": 0.91825,
+          "f1_at_val_threshold": 0.80882,
+          "precision_at_val_threshold": 0.90164,
+          "recall_at_val_threshold": 0.73333,
+          "threshold_cost": 0.333194,
+          "expected_cost_per_10k_tx": 323.02,
+          "confusion_matrix_cost_opt": {
+            "tn": 56879,
+            "fp": 8,
+            "fn": 18,
+            "tp": 57
+          },
+          "train_time_sec": 3.87,
+          "latency_ms": {
+            "p50_ms": 0.1029,
+            "p95_ms": 0.1681,
+            "p99_ms": 0.2172,
+            "mean_ms": 0.1142
+          },
+          "train_note": "전체 Train 100% 사용",
+          "best_params": {
+            "max_depth": 6,
+            "learning_rate": 0.05,
+            "best_iteration": 313
+          }
+        },
+        {
+          "model": "catboost",
+          "family": "GBDT",
+          "val_pr_auc": 0.77583,
+          "pr_auc": 0.7887,
+          "roc_auc": 0.95921,
+          "recall_at_fpr_1pct": 0.85333,
+          "precision_at_fpr_1pct": 0.17827,
+          "recall_at_fpr_0_5pct": 0.84,
+          "threshold_f1": 0.973499,
+          "f1_at_val_threshold": 0.77863,
+          "precision_at_val_threshold": 0.91071,
+          "recall_at_val_threshold": 0.68,
+          "threshold_cost": 0.292423,
+          "expected_cost_per_10k_tx": 314.24,
+          "confusion_matrix_cost_opt": {
+            "tn": 56849,
+            "fp": 38,
+            "fn": 16,
+            "tp": 59
+          },
+          "train_time_sec": 10.17,
+          "latency_ms": {
+            "p50_ms": 0.1819,
+            "p95_ms": 0.2685,
+            "p99_ms": 0.3887,
+            "mean_ms": 0.1957
+          },
+          "train_note": "전체 Train 100% 사용",
+          "best_params": {
+            "depth": 6,
+            "learning_rate": 0.06,
+            "best_iteration": 233
+          }
+        },
+        {
+          "model": "pytorch_tabular_resnet",
+          "family": "DeepLearning",
+          "val_pr_auc": 0.75669,
+          "pr_auc": 0.80826,
+          "roc_auc": 0.96664,
+          "recall_at_fpr_1pct": 0.85333,
+          "precision_at_fpr_1pct": 0.13389,
+          "recall_at_fpr_0_5pct": 0.84,
+          "threshold_f1": 0.990895,
+          "f1_at_val_threshold": 0.82171,
+          "precision_at_val_threshold": 0.98148,
+          "recall_at_val_threshold": 0.70667,
+          "threshold_cost": 0.847953,
+          "expected_cost_per_10k_tx": 288.79,
+          "confusion_matrix_cost_opt": {
+            "tn": 56858,
+            "fp": 29,
+            "fn": 15,
+            "tp": 60
+          },
+          "train_time_sec": 32.6,
+          "latency_ms": {
+            "p50_ms": 0.3809,
+            "p95_ms": 0.5021,
+            "p99_ms": 0.6696,
+            "mean_ms": 0.3998
+          },
+          "train_note": "전체 Train 100% 사용 (CPU)",
+          "best_params": {
+            "hidden_dim": 128,
+            "epochs_ran": 11
+          }
+        }
+      ]
+    },
+    "paysim_strict_pre_tx": {
+      "track": "paysim_strict_pre_tx",
+      "feature_count": 20,
+      "feature_cols": [
+        "type_is_transfer",
+        "amount",
+        "amount_log1p",
+        "hour_of_day",
+        "is_night_hour",
+        "day_of_month",
+        "hour_sin",
+        "hour_cos",
+        "oldbalanceOrg_log1p",
+        "orig_bal_is_zero",
+        "amount_to_orig_bal_ratio",
+        "orig_bal_minus_amount_ratio",
+        "oldbalanceDest_log1p",
+        "dest_bal_is_zero",
+        "exact_drain_request",
+        "orig_prior_tx_count",
+        "dest_prior_tx_count",
+        "dest_prior_amount_sum_log1p",
+        "dest_prior_mean_amount_log1p",
+        "amount_vs_train_type_median"
+      ],
+      "train_rows": 1672907,
+      "val_rows": 544998,
+      "test_rows": 552504,
+      "test_fraud_count": 4258,
+      "best_model": "xgboost",
+      "best_gbdt_model": "xgboost",
+      "best_gbdt_artifact": "/home/antigravity/finguard-ledger/models/best_paysim_strict.joblib",
+      "pytorch_artifact": null,
+      "models": [
+        {
+          "model": "rule_baseline",
+          "family": "Rule",
+          "val_pr_auc": 0.99306,
+          "pr_auc": 0.99503,
+          "roc_auc": 0.99726,
+          "recall_at_fpr_1pct": 0.99671,
+          "precision_at_fpr_1pct": 0.84829,
+          "recall_at_fpr_0_5pct": 0.99671,
+          "threshold_f1": 0.554171,
+          "f1_at_val_threshold": 0.98595,
+          "precision_at_val_threshold": 1.0,
+          "recall_at_val_threshold": 0.97229,
+          "threshold_cost": 0.374356,
+          "expected_cost_per_10k_tx": 188.87,
+          "confusion_matrix_cost_opt": {
+            "tn": 548039,
+            "fp": 207,
+            "fn": 94,
+            "tp": 4164
+          },
+          "train_time_sec": 0.01,
+          "latency_ms": {
+            "p50_ms": 0.0254,
+            "p95_ms": 0.0335,
+            "p99_ms": 0.0538,
+            "mean_ms": 0.0269
+          },
+          "train_note": "도메인 휴리스틱(학습 없음)"
+        },
+        {
+          "model": "isolation_forest",
+          "family": "Unsupervised",
+          "val_pr_auc": 0.32043,
+          "pr_auc": 0.63734,
+          "roc_auc": 0.98302,
+          "recall_at_fpr_1pct": 0.73133,
+          "precision_at_fpr_1pct": 0.36226,
+          "recall_at_fpr_0_5pct": 0.61954,
+          "threshold_f1": 0.505313,
+          "f1_at_val_threshold": 0.50948,
+          "precision_at_val_threshold": 0.93308,
+          "recall_at_val_threshold": 0.3504,
+          "threshold_cost": 0.486016,
+          "expected_cost_per_10k_tx": 4445.04,
+          "confusion_matrix_cost_opt": {
+            "tn": 547928,
+            "fp": 318,
+            "fn": 2440,
+            "tp": 1818
+          },
+          "train_time_sec": 1.98,
+          "latency_ms": {
+            "p50_ms": 11.1942,
+            "p95_ms": 12.1156,
+            "p99_ms": 15.8405,
+            "mean_ms": 11.4033
+          },
+          "train_note": "결정적 샘플링(사기 전체 + 정상 200,000건)"
+        },
+        {
+          "model": "logistic_regression",
+          "family": "Linear",
+          "val_pr_auc": 0.62641,
+          "pr_auc": 0.9986,
+          "roc_auc": 0.99984,
+          "recall_at_fpr_1pct": 0.99883,
+          "precision_at_fpr_1pct": 0.81413,
+          "recall_at_fpr_0_5pct": 0.99883,
+          "threshold_f1": 0.999993,
+          "f1_at_val_threshold": 0.89288,
+          "precision_at_val_threshold": 1.0,
+          "recall_at_val_threshold": 0.80648,
+          "threshold_cost": 0.999716,
+          "expected_cost_per_10k_tx": 403.62,
+          "confusion_matrix_cost_opt": {
+            "tn": 548246,
+            "fp": 0,
+            "fn": 223,
+            "tp": 4035
+          },
+          "train_time_sec": 5.38,
+          "latency_ms": {
+            "p50_ms": 0.2557,
+            "p95_ms": 0.3157,
+            "p99_ms": 0.3373,
+            "mean_ms": 0.2615
+          },
+          "train_note": "전체 Train 100% 사용"
+        },
+        {
+          "model": "lightgbm",
+          "family": "GBDT",
+          "val_pr_auc": 0.99625,
+          "pr_auc": 0.99934,
+          "roc_auc": 0.99995,
+          "recall_at_fpr_1pct": 0.99977,
+          "precision_at_fpr_1pct": 0.51326,
+          "recall_at_fpr_0_5pct": 0.99953,
+          "threshold_f1": 0.999619,
+          "f1_at_val_threshold": 0.99812,
+          "precision_at_val_threshold": 0.99836,
+          "recall_at_val_threshold": 0.99789,
+          "threshold_cost": 1.3e-05,
+          "expected_cost_per_10k_tx": 22.17,
+          "confusion_matrix_cost_opt": {
+            "tn": 548041,
+            "fp": 205,
+            "fn": 2,
+            "tp": 4256
+          },
+          "train_time_sec": 96.3,
+          "latency_ms": {
+            "p50_ms": 0.623,
+            "p95_ms": 0.7625,
+            "p99_ms": 1.0225,
+            "mean_ms": 0.6374
+          },
+          "train_note": "Optuna 8회 탐색 후 전체 Train 100% 재학습",
+          "best_params": {
+            "num_leaves": 33,
+            "learning_rate": 0.10985745201142037,
+            "min_child_samples": 115,
+            "subsample": 0.8795975452591109,
+            "colsample_bytree": 0.7468055921327309,
+            "reg_lambda": 0.2051110418843398
+          }
+        },
+        {
+          "model": "xgboost",
+          "family": "GBDT",
+          "val_pr_auc": 1.0,
+          "pr_auc": 0.99977,
+          "roc_auc": 0.99981,
+          "recall_at_fpr_1pct": 0.99977,
+          "precision_at_fpr_1pct": 1.0,
+          "recall_at_fpr_0_5pct": 0.99977,
+          "threshold_f1": 0.249221,
+          "f1_at_val_threshold": 0.98595,
+          "precision_at_val_threshold": 1.0,
+          "recall_at_val_threshold": 0.97229,
+          "threshold_cost": 0.249221,
+          "expected_cost_per_10k_tx": 213.57,
+          "confusion_matrix_cost_opt": {
+            "tn": 548246,
+            "fp": 0,
+            "fn": 118,
+            "tp": 4140
+          },
+          "train_time_sec": 4.7,
+          "latency_ms": {
+            "p50_ms": 0.0764,
+            "p95_ms": 0.1182,
+            "p99_ms": 0.1447,
+            "mean_ms": 0.0843
+          },
+          "train_note": "전체 Train 100% 사용",
+          "best_params": {
+            "max_depth": 6,
+            "learning_rate": 0.05,
+            "best_iteration": 1
+          }
+        },
+        {
+          "model": "catboost",
+          "family": "GBDT",
+          "val_pr_auc": 1.0,
+          "pr_auc": 0.99985,
+          "roc_auc": 1.0,
+          "recall_at_fpr_1pct": 1.0,
+          "precision_at_fpr_1pct": 0.45159,
+          "recall_at_fpr_0_5pct": 0.99977,
+          "threshold_f1": 0.987409,
+          "f1_at_val_threshold": 0.99824,
+          "precision_at_val_threshold": 1.0,
+          "recall_at_val_threshold": 0.99648,
+          "threshold_cost": 0.034269,
+          "expected_cost_per_10k_tx": 19.46,
+          "confusion_matrix_cost_opt": {
+            "tn": 548051,
+            "fp": 195,
+            "fn": 1,
+            "tp": 4257
+          },
+          "train_time_sec": 46.61,
+          "latency_ms": {
+            "p50_ms": 0.1707,
+            "p95_ms": 0.2613,
+            "p99_ms": 0.3325,
+            "mean_ms": 0.179
+          },
+          "train_note": "전체 Train 100% 사용",
+          "best_params": {
+            "depth": 6,
+            "learning_rate": 0.06,
+            "best_iteration": 93
+          }
+        },
+        {
+          "model": "pytorch_tabular_resnet",
+          "family": "DeepLearning",
+          "val_pr_auc": 0.99999,
+          "pr_auc": 0.99896,
+          "roc_auc": 0.99974,
+          "recall_at_fpr_1pct": 0.9993,
+          "precision_at_fpr_1pct": 0.65131,
+          "recall_at_fpr_0_5pct": 0.9993,
+          "threshold_f1": 0.87518,
+          "f1_at_val_threshold": 0.99279,
+          "precision_at_val_threshold": 0.99976,
+          "recall_at_val_threshold": 0.98591,
+          "threshold_cost": 0.190546,
+          "expected_cost_per_10k_tx": 31.31,
+          "confusion_matrix_cost_opt": {
+            "tn": 548120,
+            "fp": 126,
+            "fn": 11,
+            "tp": 4247
+          },
+          "train_time_sec": 29.65,
+          "latency_ms": {
+            "p50_ms": 0.4121,
+            "p95_ms": 0.6451,
+            "p99_ms": 1.4375,
+            "mean_ms": 0.4569
+          },
+          "train_note": "CPU 샘플링(사기 전체 + 정상 150,000건); 전체 167만 건은 GPU 노트북 제공",
+          "best_params": {
+            "hidden_dim": 128,
+            "epochs_ran": 12
+          }
+        }
+      ]
+    },
+    "paysim_behavior_only": {
+      "track": "paysim_behavior_only",
+      "feature_count": 13,
+      "feature_cols": [
+        "type_is_transfer",
+        "amount",
+        "amount_log1p",
+        "hour_of_day",
+        "is_night_hour",
+        "day_of_month",
+        "hour_sin",
+        "hour_cos",
+        "orig_prior_tx_count",
+        "dest_prior_tx_count",
+        "dest_prior_amount_sum_log1p",
+        "dest_prior_mean_amount_log1p",
+        "amount_vs_train_type_median"
+      ],
+      "train_rows": 1672907,
+      "val_rows": 544998,
+      "test_rows": 552504,
+      "test_fraud_count": 4258,
+      "best_model": "catboost",
+      "best_gbdt_model": "catboost",
+      "best_gbdt_artifact": "/home/antigravity/finguard-ledger/models/best_paysim_behavior.joblib",
+      "pytorch_artifact": null,
+      "models": [
+        {
+          "model": "rule_baseline",
+          "family": "Rule",
+          "val_pr_auc": 0.00671,
+          "pr_auc": 0.07146,
+          "roc_auc": 0.81331,
+          "recall_at_fpr_1pct": 0.09746,
+          "precision_at_fpr_1pct": 0.071,
+          "recall_at_fpr_0_5pct": 0.08267,
+          "threshold_f1": 0.814108,
+          "f1_at_val_threshold": 0.06525,
+          "precision_at_val_threshold": 0.35417,
+          "recall_at_val_threshold": 0.03593,
+          "threshold_cost": 0.814333,
+          "expected_cost_per_10k_tx": 7479.76,
+          "confusion_matrix_cost_opt": {
+            "tn": 548034,
+            "fp": 212,
+            "fn": 4122,
+            "tp": 136
+          },
+          "train_time_sec": 0.01,
+          "latency_ms": {
+            "p50_ms": 0.0225,
+            "p95_ms": 0.0348,
+            "p99_ms": 0.077,
+            "mean_ms": 0.0252
+          },
+          "train_note": "도메인 휴리스틱(학습 없음)"
+        },
+        {
+          "model": "isolation_forest",
+          "family": "Unsupervised",
+          "val_pr_auc": 0.0233,
+          "pr_auc": 0.213,
+          "roc_auc": 0.8902,
+          "recall_at_fpr_1pct": 0.33326,
+          "precision_at_fpr_1pct": 0.20568,
+          "recall_at_fpr_0_5pct": 0.25341,
+          "threshold_f1": 0.570119,
+          "f1_at_val_threshold": 0.1555,
+          "precision_at_val_threshold": 0.65052,
+          "recall_at_val_threshold": 0.0883,
+          "threshold_cost": 0.590774,
+          "expected_cost_per_10k_tx": 7335.42,
+          "confusion_matrix_cost_opt": {
+            "tn": 548169,
+            "fp": 77,
+            "fn": 4049,
+            "tp": 209
+          },
+          "train_time_sec": 1.67,
+          "latency_ms": {
+            "p50_ms": 11.2329,
+            "p95_ms": 14.7938,
+            "p99_ms": 17.1773,
+            "mean_ms": 11.6608
+          },
+          "train_note": "결정적 샘플링(사기 전체 + 정상 200,000건)"
+        },
+        {
+          "model": "logistic_regression",
+          "family": "Linear",
+          "val_pr_auc": 0.03074,
+          "pr_auc": 0.41209,
+          "roc_auc": 0.90354,
+          "recall_at_fpr_1pct": 0.50798,
+          "precision_at_fpr_1pct": 0.28386,
+          "recall_at_fpr_0_5pct": 0.43941,
+          "threshold_f1": 0.999309,
+          "f1_at_val_threshold": 0.25528,
+          "precision_at_val_threshold": 0.93881,
+          "recall_at_val_threshold": 0.14772,
+          "threshold_cost": 1.0,
+          "expected_cost_per_10k_tx": 7138.41,
+          "confusion_matrix_cost_opt": {
+            "tn": 548246,
+            "fp": 0,
+            "fn": 3944,
+            "tp": 314
+          },
+          "train_time_sec": 4.82,
+          "latency_ms": {
+            "p50_ms": 0.2525,
+            "p95_ms": 0.3155,
+            "p99_ms": 0.3346,
+            "mean_ms": 0.2567
+          },
+          "train_note": "전체 Train 100% 사용"
+        },
+        {
+          "model": "lightgbm",
+          "family": "GBDT",
+          "val_pr_auc": 0.15523,
+          "pr_auc": 0.24026,
+          "roc_auc": 0.89915,
+          "recall_at_fpr_1pct": 0.49014,
+          "precision_at_fpr_1pct": 0.27595,
+          "recall_at_fpr_0_5pct": 0.0,
+          "threshold_f1": 1.0,
+          "f1_at_val_threshold": 0.3766,
+          "precision_at_val_threshold": 0.36671,
+          "recall_at_val_threshold": 0.38704,
+          "threshold_cost": 1.0,
+          "expected_cost_per_10k_tx": 4981.5,
+          "confusion_matrix_cost_opt": {
+            "tn": 545400,
+            "fp": 2846,
+            "fn": 2610,
+            "tp": 1648
+          },
+          "train_time_sec": 31.76,
+          "latency_ms": {
+            "p50_ms": 0.6576,
+            "p95_ms": 0.7805,
+            "p99_ms": 1.0229,
+            "mean_ms": 0.6738
+          },
+          "train_note": "Optuna 6회 탐색 후 전체 Train 100% 재학습",
+          "best_params": {
+            "num_leaves": 17,
+            "learning_rate": 0.09441609766876465,
+            "min_child_samples": 98,
+            "subsample": 0.9124217733388136,
+            "colsample_bytree": 0.7061753482887407,
+            "reg_lambda": 8.706020878304859
+          }
+        },
+        {
+          "model": "xgboost",
+          "family": "GBDT",
+          "val_pr_auc": 0.34585,
+          "pr_auc": 0.49073,
+          "roc_auc": 0.93919,
+          "recall_at_fpr_1pct": 0.58901,
+          "precision_at_fpr_1pct": 0.31425,
+          "recall_at_fpr_0_5pct": 0.49295,
+          "threshold_f1": 0.869287,
+          "f1_at_val_threshold": 0.47307,
+          "precision_at_val_threshold": 0.78066,
+          "recall_at_val_threshold": 0.33936,
+          "threshold_cost": 0.749472,
+          "expected_cost_per_10k_tx": 3986.85,
+          "confusion_matrix_cost_opt": {
+            "tn": 545011,
+            "fp": 3235,
+            "fn": 2041,
+            "tp": 2217
+          },
+          "train_time_sec": 6.38,
+          "latency_ms": {
+            "p50_ms": 0.0815,
+            "p95_ms": 0.1371,
+            "p99_ms": 0.2625,
+            "mean_ms": 0.0956
+          },
+          "train_note": "전체 Train 100% 사용",
+          "best_params": {
+            "max_depth": 6,
+            "learning_rate": 0.05,
+            "best_iteration": 41
+          }
+        },
+        {
+          "model": "catboost",
+          "family": "GBDT",
+          "val_pr_auc": 0.35947,
+          "pr_auc": 0.52917,
+          "roc_auc": 0.9397,
+          "recall_at_fpr_1pct": 0.60122,
+          "precision_at_fpr_1pct": 0.31849,
+          "recall_at_fpr_0_5pct": 0.53617,
+          "threshold_f1": 0.985995,
+          "f1_at_val_threshold": 0.50985,
+          "precision_at_val_threshold": 0.80232,
+          "recall_at_val_threshold": 0.37365,
+          "threshold_cost": 0.980296,
+          "expected_cost_per_10k_tx": 4550.46,
+          "confusion_matrix_cost_opt": {
+            "tn": 547503,
+            "fp": 743,
+            "fn": 2477,
+            "tp": 1781
+          },
+          "train_time_sec": 47.57,
+          "latency_ms": {
+            "p50_ms": 0.1752,
+            "p95_ms": 0.245,
+            "p99_ms": 0.3748,
+            "mean_ms": 0.1868
+          },
+          "train_note": "전체 Train 100% 사용",
+          "best_params": {
+            "depth": 6,
+            "learning_rate": 0.06,
+            "best_iteration": 109
+          }
+        }
+      ]
+    }
+  },
+  "serving_onnx_benchmark": {
+    "ulb_real_world": {
+      "track": "ulb_real_world",
+      "model_name": "xgboost",
+      "onnx_file": "models/ulb_real_world__xgboost.onnx",
+      "onnx_size_kb": 503.51,
+      "max_abs_diff_vs_native": 1e-07,
+      "parity_passed": true,
+      "single_row_native": {
+        "p50_ms": 0.1781,
+        "p95_ms": 0.2695,
+        "p99_ms": 0.4183
+      },
+      "single_row_onnx": {
+        "p50_ms": 0.0477,
+        "p95_ms": 0.0933,
+        "p99_ms": 0.115
+      },
+      "single_p99_speedup": 3.64,
+      "batch512_native_rows_per_sec": 745554.0,
+      "batch512_onnx_rows_per_sec": 116434.7,
+      "batch512_speedup": 0.16
+    },
+    "paysim_strict_pre_tx": {
+      "track": "paysim_strict_pre_tx",
+      "model_name": "xgboost",
+      "onnx_file": "models/paysim_strict_pre_tx__xgboost.onnx",
+      "onnx_size_kb": 2.61,
+      "max_abs_diff_vs_native": 1e-07,
+      "parity_passed": true,
+      "single_row_native": {
+        "p50_ms": 0.0873,
+        "p95_ms": 0.1361,
+        "p99_ms": 0.1775
+      },
+      "single_row_onnx": {
+        "p50_ms": 0.0122,
+        "p95_ms": 0.0198,
+        "p99_ms": 0.0444
+      },
+      "single_p99_speedup": 4.0,
+      "batch512_native_rows_per_sec": 3947034.2,
+      "batch512_onnx_rows_per_sec": 15547990.8,
+      "batch512_speedup": 3.94
+    },
+    "paysim_behavior_only": {
+      "track": "paysim_behavior_only",
+      "model_name": "catboost",
+      "onnx_file": "models/paysim_behavior_only__catboost.onnx",
+      "onnx_size_kb": 572.96,
+      "max_abs_diff_vs_native": 1e-07,
+      "parity_passed": true,
+      "single_row_native": {
+        "p50_ms": 0.2097,
+        "p95_ms": 0.3059,
+        "p99_ms": 0.3764
+      },
+      "single_row_onnx": {
+        "p50_ms": 0.0392,
+        "p95_ms": 0.075,
+        "p99_ms": 0.1113
+      },
+      "single_p99_speedup": 3.38,
+      "batch512_native_rows_per_sec": 1871881.4,
+      "batch512_onnx_rows_per_sec": 331381.4,
+      "batch512_speedup": 0.18
+    },
+    "ulb_pytorch_tabular_resnet": {
+      "track": "ulb_pytorch",
+      "model_name": "pytorch_tabular_resnet",
+      "onnx_file": "models/ulb_real_world__pytorch_tabular_resnet.onnx",
+      "onnx_size_kb": 287.24,
+      "max_abs_diff_vs_native": 1e-07,
+      "parity_passed": true,
+      "single_row_native": {
+        "p50_ms": 0.588,
+        "p95_ms": 0.7258,
+        "p99_ms": 2.09
+      },
+      "single_row_onnx": {
+        "p50_ms": 0.0876,
+        "p95_ms": 0.1437,
+        "p99_ms": 0.1762
+      },
+      "single_p99_speedup": 11.86,
+      "batch512_native_rows_per_sec": 356916.1,
+      "batch512_onnx_rows_per_sec": 454254.9,
+      "batch512_speedup": 1.27
+    }
+  }
+}

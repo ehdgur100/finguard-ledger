@@ -143,3 +143,27 @@ v1의 800건 가상 데이터를 넘어, 실제 공개 금융 데이터셋 2종(
 # 3) 누수 차단 시간순 분할 및 Parquet 피처 생성 (data/processed/)
 .venv/bin/python -m ml.features.pipeline
 ```
+
+---
+
+## Phase 2: 7종 모델 비교 벤치마크 · ONNX 서빙 · SHAP · PSI
+
+동일한 시간순 분할 위에서 **3개 트랙(`ULB 실제 카드사기`, `PaySim 사전 잔액 포함`, `PaySim 잔액 제거 Ablation`) × 최대 7종 모델**을 비교하고, `MLflow`·`Optuna`·`ONNX Runtime`·`SHAP`·`PSI` 실측 결과를 문서화했습니다.
+
+- 벤치마크 상세 리포트: [`docs/BENCHMARK-phase2-report.md`](docs/BENCHMARK-phase2-report.md)
+- 모델·런타임 선정 근거: [`docs/ADR-002-model-selection.md`](docs/ADR-002-model-selection.md)
+- RTX 4060 Ti / Colab GPU 학습 노트북: [`notebooks/train_pytorch_gpu.ipynb`](notebooks/train_pytorch_gpu.ipynb)
+
+```bash
+# 1) ML 패키지 설치 (선택 의존성)
+uv pip install --python .venv/bin/python -e ".[ml]"
+
+# 2) 3개 트랙 × 최대 7종 모델 벤치마크 실행 (MLflow SQLite: mlruns/mlflow.db)
+.venv/bin/python -m ml.training.benchmark
+
+# 3) 우승 모델 ONNX 변환 및 Python Native vs ONNX Runtime 레이턴시 비교
+.venv/bin/python -m ml.serving.export_onnx
+
+# 4) SHAP 전역/개별 설명 및 Train vs Test PSI 드리프트 감사
+.venv/bin/python -m ml.serving.explain
+```
