@@ -153,3 +153,32 @@ uv pip install --python .venv/bin/python -e ".[ml]"
 # SHAP 전역/개별 기여도 및 Train vs Test PSI 드리프트 점검
 .venv/bin/python -m ml.serving.explain
 ```
+
+## Phase 3: 분산 인프라 연동 및 비교 벤치마크
+
+기존 SQLite 로컬 모드를 그대로 유지하면서, 선택 환경변수로 PostgreSQL 16, Redis 7, Redpanda, ONNX Runtime을 연결할 수 있게 확장했습니다. 3가지 워크로드(DB 동시성/이중 출금, 15,000건 피처 조회, 비동기 이벤트 처리)를 Docker 컨테이너로 실측해 비교했습니다.
+
+- 벤치마크 리포트: [`docs/BENCHMARK-phase3-infra.md`](docs/BENCHMARK-phase3-infra.md)
+- 인프라 선정 기록: [`docs/ADR-003-infra-selection.md`](docs/ADR-003-infra-selection.md)
+- 지표 JSON: [`docs/artifacts/phase3_infra_benchmark.json`](docs/artifacts/phase3_infra_benchmark.json)
+- 통합 테스트: `tests/test_phase3_infra.py` (PostgreSQL 행 잠금 이중 출금/데드락 방지, Redis 슬라이딩 윈도우 정합성, ONNX 스코어러, Redpanda 송수신 왕복)
+
+```bash
+# 인프라 선택 의존성 설치
+uv pip install --python .venv/bin/python -e ".[infra]"
+
+# PostgreSQL 16, Redis 7, Redpanda 기동
+docker compose up -d postgres redis redpanda
+
+# 3종 인프라 비교 벤치마크 실행
+PYTHONPATH=backend:. .venv/bin/python -m benchmarks.infra_benchmark
+
+# 전체 테스트 (컨테이너 기동 시 Phase 3 통합 테스트까지 skip 없이 실행)
+PYTHONPATH=backend:. .venv/bin/pytest -v
+
+# 컨테이너 종료
+docker compose down
+```
+
+앱 컨테이너까지 함께 띄울 때는 `.env.example`을 참고해 `docker compose --profile app up --build`를 사용합니다.
+
