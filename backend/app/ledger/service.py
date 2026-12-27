@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -23,6 +24,24 @@ from app.models import (
     new_uuid,
     utc_now,
 )
+
+
+def _acquire_db_row_locks(db: Session, account_ids: list[str]) -> None:
+    """PostgreSQL 환경에서 계좌 ID를 정렬한 순서로 SELECT ... FOR UPDATE 행 잠금을 잡습니다."""
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    ordered = sorted(set(account_ids))
+    if not ordered:
+        return
+    # 잠금 순서를 정렬해 A->B, B->A 동시 송금 시 교착 상태를 피합니다.
+    db.scalars(
+        select(Account)
+        .where(Account.id.in_(ordered))
+        .order_by(Account.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
 
 
 class LedgerError(Exception):
@@ -241,14 +260,18 @@ def deposit(
     description: str = "계좌 입금",
     actor: str = "SYSTEM",
     lock_manager: AccountLockManager | None = None,
+    use_process_locks: bool = True,
 ) -> tuple[JournalEntry, bool]:
     """Deposit funds into a user account (DEBIT SYS-FUNDING, CREDIT account)."""
     if not isinstance(amount_minor, int) or isinstance(amount_minor, bool) or amount_minor <= 0:
         raise InvalidTransferError("입금액은 양의 정수(원 단위)여야 합니다.")
     lm = lock_manager or default_lock_manager
+    idem_ctx = lm.acquire_idempotency(f"deposit:{idempotency_key}") if use_process_locks else nullcontext()
+    acct_ctx = lm.acquire_accounts(SYSTEM_FUNDING_ACCOUNT_ID, account_id) if use_process_locks else nullcontext()
 
-    with lm.acquire_idempotency(f"deposit:{idempotency_key}"):
-        with lm.acquire_accounts(SYSTEM_FUNDING_ACCOUNT_ID, account_id):
+    with idem_ctx:
+        with acct_ctx:
+            _acquire_db_row_locks(db, [SYSTEM_FUNDING_ACCOUNT_ID, account_id])
             existing = db.scalar(
                 select(JournalEntry).where(JournalEntry.idempotency_key == idempotency_key)
             )
@@ -296,6 +319,7 @@ def execute_transfer(
     simulated_hour: int | None = None,
     actor: str = "USER",
     lock_manager: AccountLockManager | None = None,
+    use_process_locks: bool = True,
 ) -> TransferResult:
     """Execute an idempotent, concurrency-safe transfer gated by real-time FDS scoring."""
     if not isinstance(amount_minor, int) or isinstance(amount_minor, bool) or amount_minor <= 0:
@@ -310,9 +334,18 @@ def execute_transfer(
         memo=memo,
     )
     lm = lock_manager or default_lock_manager
+    idem_ctx = lm.acquire_idempotency(idempotency_key) if use_process_locks else nullcontext()
+    acct_ctx = (
+        lm.acquire_accounts(sender_account_id, receiver_account_id, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID)
+        if use_process_locks
+        else nullcontext()
+    )
 
-    with lm.acquire_idempotency(idempotency_key):
-        with lm.acquire_accounts(sender_account_id, receiver_account_id, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID):
+    with idem_ctx:
+        with acct_ctx:
+            _acquire_db_row_locks(
+                db, [sender_account_id, receiver_account_id, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID]
+            )
             existing = db.scalar(
                 select(TransferRequest).where(TransferRequest.idempotency_key == idempotency_key)
             )
@@ -480,6 +513,7 @@ def resolve_fraud_case(
     note: str = "",
     freeze_sender: bool = False,
     lock_manager: AccountLockManager | None = None,
+    use_process_locks: bool = True,
 ) -> tuple[FraudCase, TransferRequest, JournalEntry]:
     """Resolve an OPEN fraud case by releasing funds to receiver or reversing back to sender."""
     if action not in ("APPROVE", "REJECT"):
@@ -493,11 +527,14 @@ def resolve_fraud_case(
         raise CaseNotFoundError("연결된 송금 요청을 찾을 수 없습니다.")
 
     lm = lock_manager or default_lock_manager
-    with lm.acquire_accounts(
+    lock_ids = [
         SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID,
         tx_probe.sender_account_id,
         tx_probe.receiver_account_id,
-    ):
+    ]
+    acct_ctx = lm.acquire_accounts(*lock_ids) if use_process_locks else nullcontext()
+    with acct_ctx:
+        _acquire_db_row_locks(db, lock_ids)
         db.expire_all()
         case = db.get(FraudCase, case_id)
         if case is None:
@@ -581,10 +618,13 @@ def set_account_freeze(
     actor: str = "RISK_OFFICER",
     reason: str = "운영자 요청",
     lock_manager: AccountLockManager | None = None,
+    use_process_locks: bool = True,
 ) -> Account:
     """Freeze or unfreeze a user account with optimistic version increment and audit log."""
     lm = lock_manager or default_lock_manager
-    with lm.acquire_accounts(account_id):
+    acct_ctx = lm.acquire_accounts(account_id) if use_process_locks else nullcontext()
+    with acct_ctx:
+        _acquire_db_row_locks(db, [account_id])
         account = db.get(Account, account_id)
         if account is None:
             raise AccountNotFoundError(f"계좌를 찾을 수 없습니다: {account_id}")

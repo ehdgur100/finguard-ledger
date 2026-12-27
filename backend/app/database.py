@@ -27,12 +27,18 @@ def _configure_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) ->
 
 
 def create_db_engine(database_url: str | None = None) -> Engine:
-    """Create a configured SQLAlchemy engine (SQLite WAL by default)."""
+    """Create a configured SQLAlchemy engine (SQLite WAL by default, pooled PostgreSQL when configured)."""
     url = database_url or DATABASE_URL
     is_sqlite = url.startswith("sqlite")
+    is_postgres = url.startswith("postgresql")
     kwargs: dict[str, Any] = {"future": True}
     if is_sqlite:
         kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+    elif is_postgres:
+        # PostgreSQL 동시 송금 부하 시 커넥션 재사용 및 끊긴 연결 자동 복구
+        kwargs["pool_size"] = 20
+        kwargs["max_overflow"] = 20
+        kwargs["pool_pre_ping"] = True
     eng = create_engine(url, **kwargs)
     if is_sqlite:
         event.listen(eng, "connect", _configure_sqlite_pragmas)

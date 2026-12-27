@@ -28,10 +28,18 @@ def get_or_create_fds_config(db: Session) -> FdsConfig:
 
 
 class HybridFdsEngine:
-    """Scores transfer requests using rule engine (70%) + IsolationForest ML (30%)."""
+    """Scores transfer requests using rule engine (70%) + ML layer (30%)."""
 
-    def __init__(self, ml_model: FdsAnomalyModel | None = None) -> None:
+    def __init__(
+        self,
+        ml_model: FdsAnomalyModel | None = None,
+        *,
+        feature_store: Any | None = None,
+        onnx_scorer: Any | None = None,
+    ) -> None:
         self.ml_model = ml_model or FdsAnomalyModel()
+        self.feature_store = feature_store
+        self.onnx_scorer = onnx_scorer
 
     def evaluate(
         self,
@@ -50,11 +58,18 @@ class HybridFdsEngine:
             amount_minor=amount_minor,
             cfg=cfg,
             simulated_hour=simulated_hour,
+            feature_store=self.feature_store,
         )
         rule_score, reason_codes, hard_block = evaluate_rules(
             features, sender_account, receiver_account, cfg
         )
-        ml_score = self.ml_model.score(features)
+        iso_score = self.ml_model.score(features)
+        if self.onnx_scorer is not None:
+            # ONNX GBDT 모델을 주력 ML 점수로 두고 IsolationForest를 보조 신호로 결합합니다.
+            onnx_score = self.onnx_scorer.score(features)
+            ml_score = min(100, int(round(0.70 * onnx_score + 0.30 * iso_score)))
+        else:
+            ml_score = iso_score
 
         if ml_score >= 65 and "ML_ANOMALY_DETECTED" not in reason_codes:
             reason_codes.append("ML_ANOMALY_DETECTED")

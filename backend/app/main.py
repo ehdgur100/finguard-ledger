@@ -13,7 +13,13 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine
 
 from app.api.routes import router as api_router
-from app.config import FRONTEND_DIST_DIR
+from app.config import (
+    FRONTEND_DIST_DIR,
+    KAFKA_BOOTSTRAP,
+    KAFKA_TRANSFER_TOPIC,
+    ONNX_MODEL_PATH,
+    REDIS_URL,
+)
 from app.database import create_db_engine, create_session_factory, init_db
 from app.events import EventBroker
 from app.fds.engine import HybridFdsEngine
@@ -21,16 +27,62 @@ from app.simulator.engine import TrafficSimulator
 from app.simulator.seed import seed_database
 
 
+def _build_optional_feature_store(redis_url: str):
+    if not redis_url:
+        return None
+    try:
+        from app.fds.feature_store import RedisFeatureStore
+
+        store = RedisFeatureStore(redis_url)
+        return store if store.ping() else None
+    except Exception:
+        return None
+
+
+def _build_optional_onnx_scorer(onnx_path: str):
+    if not onnx_path:
+        return None
+    path = Path(onnx_path)
+    if not path.exists():
+        return None
+    try:
+        from app.fds.onnx_scorer import OnnxRiskScorer
+
+        return OnnxRiskScorer(path)
+    except Exception:
+        return None
+
+
+def _build_optional_producer(bootstrap: str, topic: str):
+    if not bootstrap:
+        return None
+    try:
+        from app.streaming.producer import TransferEventProducer
+
+        return TransferEventProducer(bootstrap, topic=topic)
+    except Exception:
+        return None
+
+
 def create_app(
     *,
     database_url: str | None = None,
     seed_on_startup: bool = True,
     dist_dir: Path | None = None,
+    redis_url: str | None = None,
+    kafka_bootstrap: str | None = None,
+    onnx_model_path: str | None = None,
 ) -> FastAPI:
     """Create a configured FinGuard Ledger FastAPI instance."""
     eng: Engine = create_db_engine(database_url)
     session_factory = create_session_factory(eng)
-    fds_engine = HybridFdsEngine()
+    feature_store = _build_optional_feature_store(REDIS_URL if redis_url is None else redis_url)
+    onnx_scorer = _build_optional_onnx_scorer(ONNX_MODEL_PATH if onnx_model_path is None else onnx_model_path)
+    kafka_producer = _build_optional_producer(
+        KAFKA_BOOTSTRAP if kafka_bootstrap is None else kafka_bootstrap,
+        KAFKA_TRANSFER_TOPIC,
+    )
+    fds_engine = HybridFdsEngine(feature_store=feature_store, onnx_scorer=onnx_scorer)
     broker = EventBroker()
     simulator = TrafficSimulator(session_factory=session_factory, fds_engine=fds_engine, broker=broker)
 
@@ -43,6 +95,8 @@ def create_app(
                 seed_database(db, fds_engine)
         yield
         simulator.stop()
+        if kafka_producer is not None:
+            kafka_producer.flush(2.0)
         eng.dispose()
 
     app = FastAPI(
@@ -54,6 +108,9 @@ def create_app(
     app.state.engine = eng
     app.state.session_factory = session_factory
     app.state.fds_engine = fds_engine
+    app.state.feature_store = feature_store
+    app.state.onnx_scorer = onnx_scorer
+    app.state.kafka_producer = kafka_producer
     app.state.event_broker = broker
     app.state.traffic_simulator = simulator
 

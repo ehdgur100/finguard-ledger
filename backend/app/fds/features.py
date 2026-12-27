@@ -75,56 +75,85 @@ def extract_features(
     amount_minor: int,
     cfg: FdsConfig,
     simulated_hour: int | None = None,
+    feature_store: Any | None = None,
 ) -> FeatureVector:
     """Extract velocity, structuring, beneficiary familiarity, and Z-score features."""
     now = utc_now()
-    one_min_ago = now - timedelta(minutes=1)
-    ten_min_ago = now - timedelta(minutes=10)
-
-    recent_10m = list(
-        db.scalars(
-            select(TransferRequest).where(
-                TransferRequest.sender_account_id == sender_id,
-                TransferRequest.created_at >= ten_min_ago,
-                TransferRequest.status != "FAILED",
-            )
-        ).all()
-    )
-
     near_limit_floor = int(cfg.structuring_ratio_min * cfg.high_amount_threshold)
-    tx_count_1m = sum(1 for t in recent_10m if t.created_at >= one_min_ago)
-    tx_count_10m = len(recent_10m)
-    amount_sum_10m = sum(t.amount_minor for t in recent_10m)
-    near_limit_count_10m = sum(
-        1 for t in recent_10m if near_limit_floor <= t.amount_minor < cfg.high_amount_threshold
-    )
 
-    # Prior completed transfers for baseline statistics & beneficiary familiarity
-    prior_completed = list(
-        db.scalars(
-            select(TransferRequest).where(
-                TransferRequest.sender_account_id == sender_id,
-                TransferRequest.status.in_(("POSTED", "RELEASED")),
+    stats = None
+    if feature_store is not None:
+        try:
+            stats = feature_store.get_sender_window_stats(
+                sender_id=sender_id,
+                receiver_id=receiver_id,
+                near_limit_floor=near_limit_floor,
+                high_amount_threshold=cfg.high_amount_threshold,
             )
-        ).all()
-    )
-    prior_tx_count = len(prior_completed)
+        except Exception:
+            # Redis 장애 시 거래 중단을 막기 위해 SQL 집계로 폴백합니다.
+            stats = None
 
-    if prior_tx_count >= 3:
-        amounts = [float(t.amount_minor) for t in prior_completed]
-        mean = sum(amounts) / len(amounts)
-        variance = sum((a - mean) ** 2 for a in amounts) / len(amounts)
-        std = math.sqrt(variance)
-        # Apply floor so uniform prior transfers don't cause absurdly huge z-scores on small bumps
-        effective_std = max(std, 80_000.0)
+    if stats is not None:
+        tx_count_1m = int(stats["tx_count_1m"])
+        tx_count_10m = int(stats["tx_count_10m"])
+        amount_sum_10m = int(stats["amount_sum_10m"])
+        near_limit_count_10m = int(stats["near_limit_count_10m"])
+        prior_tx_count = int(stats["prior_tx_count"])
+        if prior_tx_count >= 3:
+            mean = float(stats["prior_mean_amount"])
+            effective_std = max(float(stats["prior_std_amount"]), 80_000.0)
+        else:
+            mean = FALLBACK_MEAN_AMOUNT
+            effective_std = FALLBACK_STD_AMOUNT
+        is_new_beneficiary = int(stats["is_new_beneficiary"])
     else:
-        mean = FALLBACK_MEAN_AMOUNT
-        effective_std = FALLBACK_STD_AMOUNT
+        one_min_ago = now - timedelta(minutes=1)
+        ten_min_ago = now - timedelta(minutes=10)
+
+        recent_10m = list(
+            db.scalars(
+                select(TransferRequest).where(
+                    TransferRequest.sender_account_id == sender_id,
+                    TransferRequest.created_at >= ten_min_ago,
+                    TransferRequest.status != "FAILED",
+                )
+            ).all()
+        )
+
+        tx_count_1m = sum(1 for t in recent_10m if t.created_at >= one_min_ago)
+        tx_count_10m = len(recent_10m)
+        amount_sum_10m = sum(t.amount_minor for t in recent_10m)
+        near_limit_count_10m = sum(
+            1 for t in recent_10m if near_limit_floor <= t.amount_minor < cfg.high_amount_threshold
+        )
+
+        # Prior completed transfers for baseline statistics & beneficiary familiarity
+        prior_completed = list(
+            db.scalars(
+                select(TransferRequest).where(
+                    TransferRequest.sender_account_id == sender_id,
+                    TransferRequest.status.in_(("POSTED", "RELEASED")),
+                )
+            ).all()
+        )
+        prior_tx_count = len(prior_completed)
+
+        if prior_tx_count >= 3:
+            amounts = [float(t.amount_minor) for t in prior_completed]
+            mean = sum(amounts) / len(amounts)
+            variance = sum((a - mean) ** 2 for a in amounts) / len(amounts)
+            std = math.sqrt(variance)
+            # Apply floor so uniform prior transfers don't cause absurdly huge z-scores on small bumps
+            effective_std = max(std, 80_000.0)
+        else:
+            mean = FALLBACK_MEAN_AMOUNT
+            effective_std = FALLBACK_STD_AMOUNT
+
+        known_recipient = any(t.receiver_account_id == receiver_id for t in prior_completed)
+        is_new_beneficiary = 0 if known_recipient else 1
 
     amount_zscore = max(-3.0, min(20.0, (float(amount_minor) - mean) / effective_std))
-
-    known_recipient = any(t.receiver_account_id == receiver_id for t in prior_completed)
-    is_new_beneficiary = 0 if known_recipient else 1
 
     if simulated_hour is not None:
         hour_kst = int(simulated_hour) % 24

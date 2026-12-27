@@ -149,6 +149,12 @@ def health(request: Request, db: Session = Depends(get_session)) -> dict[str, An
         "service": "finguard-ledger",
         "account_count": int(account_count),
         "simulator_running": request.app.state.traffic_simulator.running,
+        "infra": {
+            "db_dialect": request.app.state.engine.dialect.name,
+            "redis_enabled": request.app.state.feature_store is not None,
+            "kafka_enabled": request.app.state.kafka_producer is not None,
+            "onnx_enabled": request.app.state.onnx_scorer is not None,
+        },
     }
 
 
@@ -192,6 +198,12 @@ def overview(
         "journal_entry_count": recon.journal_entry_count,
         "simulator_running": request.app.state.traffic_simulator.running,
         "ml_model": request.app.state.fds_engine.ml_model.metadata(),
+        "infra": {
+            "db_dialect": request.app.state.engine.dialect.name,
+            "redis_enabled": request.app.state.feature_store is not None,
+            "kafka_enabled": request.app.state.kafka_producer is not None,
+            "onnx_enabled": request.app.state.onnx_scorer is not None,
+        },
     }
 
 
@@ -313,6 +325,7 @@ def unfreeze_account(
 
 @router.post("/transfers", response_model=TransferOut)
 def create_transfer(
+    request: Request,
     body: TransferIn,
     idempotency_key_header: str | None = Header(default=None, alias="Idempotency-Key"),
     db: Session = Depends(get_session),
@@ -349,7 +362,34 @@ def create_transfer(
         raise _map_ledger_error(exc) from exc
 
     if not res.idempotent_replay:
-        broker.publish_threadsafe("transfer", serialize_transfer_event(db, res))
+        payload = serialize_transfer_event(db, res)
+        broker.publish_threadsafe("transfer", payload)
+
+        # Redis 피처 스토어 갱신 (실패해도 이미 커밋된 원장 응답은 정상 반환)
+        feature_store = request.app.state.feature_store
+        if feature_store is not None:
+            try:
+                feature_store.record_transfer_attempt(
+                    sender_id=res.transfer.sender_account_id,
+                    amount_minor=res.transfer.amount_minor,
+                    tx_id=res.transfer.id,
+                )
+                if res.transfer.status == "POSTED":
+                    feature_store.record_completed_transfer(
+                        sender_id=res.transfer.sender_account_id,
+                        receiver_id=res.transfer.receiver_account_id,
+                        amount_minor=res.transfer.amount_minor,
+                    )
+            except Exception:
+                pass
+
+        # Redpanda(Kafka) 비동기 이벤트 발행
+        producer = request.app.state.kafka_producer
+        if producer is not None:
+            try:
+                producer.publish(payload)
+            except Exception:
+                pass
 
     loaded = db.scalar(
         select(TransferRequest)
