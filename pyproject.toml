@@ -34,6 +34,11 @@ ml = [
     "joblib>=1.4",
     "torch>=2.4",
 ]
+infra = [
+    "psycopg[binary]>=3.2",
+    "redis>=5.0",
+    "confluent-kafka>=2.5",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["backend", "."]
