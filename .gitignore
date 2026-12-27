@@ -25,11 +25,8 @@ data/raw/
 data/processed/
 mlruns/
 mlartifacts/
-models/*.joblib
-models/*.onnx
-models/*.pt
-models/*.pth
-models/*.bin
+catboost_info/
+models/
 
 # Secrets & OS files
 .env
