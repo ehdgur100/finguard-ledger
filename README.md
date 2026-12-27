@@ -122,3 +122,24 @@ PYTHONPATH=backend .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 - **왜 `float` 대신 정수(`amount_minor`)를 썼는가?** → 이진 부동소수점 오차(`0.1 + 0.2 != 0.3`)로 인한 원장 1원 불일치를 원천 차단하기 위해.
 - **왜 보류(`HOLD`) 거래도 전표로 기표하는가?** → 단순 플래그만 두면 고객이 보류된 금액을 다른 곳으로 중복 출금(Double-Spend)할 수 있으므로, `SYS-SUSPENSE-HOLD` 에스크로 계정으로 자금을 실제 격리해 정산·역분개까지 감사 추적성을 보장.
 - **어떻게 동시성 경합과 데드락을 모두 막았는가?** → 계좌 ID를 사전순으로 정렬해 잠금을 획득하고, DB 업데이트 시 `version` 컬럼 기반 낙관적 잠금(Optimistic Locking)을 이중으로 적용.
+
+---
+
+## Phase 1: 실제 공개 데이터셋 비교 · 누수 감사 · 피처 파이프라인
+
+v1의 800건 가상 데이터를 넘어, 실제 공개 금융 데이터셋 2종(**PaySim 636만 건**, **ULB 실제 카드사기 28.4만 건**)을 정량 비교하고 타겟 누수를 차단한 시간순 학습/검증/테스트 파이프라인을 구축했습니다.
+
+- EDA 상세 리포트: [`docs/EDA-phase1-report.md`](docs/EDA-phase1-report.md)
+- 데이터셋 비교·선정 근거: [`docs/ADR-001-dataset-selection.md`](docs/ADR-001-dataset-selection.md)
+- 정량 지표 JSON: [`docs/artifacts/phase1_eda_metrics.json`](docs/artifacts/phase1_eda_metrics.json)
+
+```bash
+# 1) 공개 데이터셋 다운로드 및 Parquet 변환 (data/raw/, git 추적 제외)
+.venv/bin/python -m ml.data.download
+
+# 2) 정량 비교 EDA 및 타겟 누수 감사 실행
+.venv/bin/python -m ml.data.eda
+
+# 3) 누수 차단 시간순 분할 및 Parquet 피처 생성 (data/processed/)
+.venv/bin/python -m ml.features.pipeline
+```
