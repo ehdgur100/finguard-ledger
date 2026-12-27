@@ -182,3 +182,10 @@ docker compose down
 
 앱 컨테이너까지 함께 띄울 때는 `.env.example`을 참고해 `docker compose --profile app up --build`를 사용합니다.
 
+## Phase 4: 운영 대시보드 연동, 2단계 잠금 분리, CI
+
+- 보류 계정 잠금 분리 (`locking.py`, `service.py`): `canonical_lock_order`(사용자 계좌 `rank 0` -> 시스템 계정 `rank 1`)를 적용하고 `APPROVE` 경로에서 `SYS-SUSPENSE-HOLD` 선잠금을 제거했습니다. 재측정 결과 PostgreSQL 16 `c=8` 처리량이 `53.58 -> 74.45 TPS`(+39.0%), `c=16`이 `47.92 -> 68.36 TPS`(+42.7%)로 올랐고 p99 지연은 각각 `27.5%`, `28.7%` 줄었습니다.
+- 대시보드 벤치마크 탭 (`GET /api/analytics/benchmarks`, `BenchmarksView.tsx`): Phase 2(트랙별 7종 모델 비교표, ONNX `batch=1` 지연시간, SHAP 상위 피처, PSI 드리프트)와 Phase 3(PostgreSQL/SQLite 동시성, Redis 파이프라인, Redpanda 이벤트 처리) 결과를 운영 화면 5번째 탭에서 바로 확인할 수 있습니다.
+- CI (`.github/workflows/ci.yml`): `main` 브랜치 푸시·PR마다 Python 3.12 `pytest`와 Node 22 프론트엔드 빌드를 자동 실행합니다.
+
+
