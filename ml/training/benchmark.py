@@ -202,7 +202,7 @@ def _tune_xgboost_optuna(
         model = xgb.XGBClassifier(
             n_estimators=700,
             tree_method="hist",
-            eval_metric="aucpr",
+            eval_metric="logloss",
             early_stopping_rounds=40,
             n_jobs=4,
             random_state=seed,
@@ -291,6 +291,14 @@ def _evaluate_and_log(
 ) -> dict[str, Any]:
     val_pr_auc = float(average_precision_score(y_val, val_scores))
     thrs = find_optimal_thresholds(y_val, val_scores, cost_fn=100.0, cost_fp=5.0)
+    val_metrics = compute_classification_metrics(
+        y_val,
+        val_scores,
+        threshold_f1=thrs["threshold_f1"],
+        threshold_cost=thrs["threshold_cost"],
+        cost_fn=100.0,
+        cost_fp=5.0,
+    )
     metrics = compute_classification_metrics(
         y_test,
         test_scores,
@@ -304,6 +312,9 @@ def _evaluate_and_log(
         "model": model_name,
         "family": family,
         "val_pr_auc": round(val_pr_auc, 5),
+        "val_brier_score": val_metrics["brier_score"],
+        "val_ece": val_metrics["ece"],
+        "val_expected_cost_per_10k_tx": val_metrics["expected_cost_per_10k_tx"],
         **metrics,
         "train_time_sec": round(train_sec, 2),
         "latency_ms": latency_info,
@@ -522,7 +533,7 @@ def _run_track(
     xgb_model = xgb.XGBClassifier(
         n_estimators=1200,
         tree_method="hist",
-        eval_metric="aucpr",
+        eval_metric="logloss",
         early_stopping_rounds=60,
         n_jobs=4,
         random_state=RANDOM_SEED,
@@ -664,9 +675,16 @@ def _run_track(
     )
 
     # 단일 ONNX 서빙 호환성을 위해 단일 GBDT 최고 모델과 전체(앙상블 포함) 최고 모델을 함께 기록
+    def _val_rank_key(row: dict[str, Any]) -> tuple[float, float, float]:
+        return (
+            round(float(row["val_pr_auc"]), 5),
+            -float(row["val_expected_cost_per_10k_tx"]),
+            -float(row["val_brier_score"]),
+        )
+
     gbdt_results = [r for r in results if r["family"] == "GBDT"]
-    best_gbdt = max(gbdt_results, key=lambda r: r["val_pr_auc"])
-    best_overall = max(results, key=lambda r: r["val_pr_auc"])
+    best_gbdt = max(gbdt_results, key=_val_rank_key)
+    best_overall = max(results, key=_val_rank_key)
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     gbdt_artifact_path = MODELS_DIR / f"best_{artifact_prefix}.joblib"

@@ -48,6 +48,7 @@ class RiskAssessmentOut(BaseModel):
     reason_codes: list[str]
     reason_labels: list[str]
     feature_snapshot: dict[str, Any]
+    ml_explanation: dict[str, Any] | None = None
     created_at: datetime
 
 

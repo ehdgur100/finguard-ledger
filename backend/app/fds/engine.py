@@ -64,12 +64,39 @@ class HybridFdsEngine:
             features, sender_account, receiver_account, cfg
         )
         iso_score = self.ml_model.score(features)
+        ml_explanation: dict[str, Any]
         if self.onnx_scorer is not None:
-            # ONNX GBDT 모델을 주력 ML 점수로 두고 IsolationForest를 보조 신호로 결합합니다.
-            onnx_score = self.onnx_scorer.score(features)
+            # ONNX GBDT 보정 점수를 주력 ML 점수로 두고 IsolationForest를 보조 신호로 결합합니다.
+            exp = self.onnx_scorer.explain_local(features, top_k=5)
+            onnx_score = int(exp["score"])
             ml_score = min(100, int(round(0.70 * onnx_score + 0.30 * iso_score)))
+            ml_explanation = {
+                **exp,
+                "iso_score": iso_score,
+                "blended_ml_score": ml_score,
+                "runtime": "ONNX GBDT + IsolationForest",
+            }
         else:
             ml_score = iso_score
+            ml_explanation = {
+                "method": "isolation_forest_fallback",
+                "model_file": "IsolationForest",
+                "raw_prob": round(iso_score / 100.0, 4),
+                "calibrated_prob": round(iso_score / 100.0, 4),
+                "calibrator_method": "raw",
+                "score": iso_score,
+                "iso_score": iso_score,
+                "blended_ml_score": ml_score,
+                "runtime": "IsolationForest",
+                "latency_ms": 0.0,
+                "top_contributors": [
+                    {"feature": "amount_zscore", "label": "금액 Z-score 이탈", "value": round(float(features.amount_zscore), 3), "contribution": round(max(-0.5, float(features.amount_zscore) * 0.3), 4)},
+                    {"feature": "tx_count_1m", "label": "1분 내 이전 송금", "value": float(features.tx_count_1m), "contribution": round(float(features.tx_count_1m) * 0.4, 4)},
+                    {"feature": "is_night_hour", "label": "심야 거래 여부", "value": float(features.is_night_hour), "contribution": round(float(features.is_night_hour) * 0.5, 4)},
+                    {"feature": "is_new_beneficiary", "label": "신규 수취인 여부", "value": float(features.is_new_beneficiary), "contribution": round(float(features.is_new_beneficiary) * 0.45, 4)},
+                    {"feature": "amount_minor", "label": "송금 금액(원)", "value": float(features.amount_minor), "contribution": round(math.log1p(max(0.0, float(features.amount_minor))) * 0.05, 4)},
+                ],
+            }
 
         if ml_score >= 65 and "ML_ANOMALY_DETECTED" not in reason_codes:
             reason_codes.append("ML_ANOMALY_DETECTED")
@@ -86,13 +113,16 @@ class HybridFdsEngine:
             else:
                 decision = "APPROVE"
 
+        snapshot = features.to_snapshot()
+        snapshot["ml_explanation"] = ml_explanation
+
         return FdsEvaluation(
             final_score=final_score,
             rule_score=rule_score,
             ml_score=ml_score,
             decision=decision,
             reason_codes=reason_codes,
-            feature_snapshot=features.to_snapshot(),
+            feature_snapshot=snapshot,
         )
 
     def retrain_from_history(self, db: Session) -> dict[str, Any]:

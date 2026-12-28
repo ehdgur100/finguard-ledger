@@ -106,6 +106,38 @@ def _recall_at_fpr(y_true: np.ndarray, y_score: np.ndarray, max_fpr: float) -> t
     return recall_val, prec_val
 
 
+def compute_calibration_metrics(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    *,
+    n_bins: int = 10,
+) -> dict[str, float]:
+    """확률 캘리브레이션 품질 지표(Brier Score, Expected Calibration Error)를 계산합니다."""
+    y = np.asarray(y_true, dtype=np.float64)
+    p = np.clip(np.asarray(y_prob, dtype=np.float64), 0.0, 1.0)
+    brier = float(np.mean((p - y) ** 2))
+
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n = max(1, len(y))
+    for i in range(n_bins):
+        lo, hi = edges[i], edges[i + 1]
+        if i == n_bins - 1:
+            mask = (p >= lo) & (p <= hi)
+        else:
+            mask = (p >= lo) & (p < hi)
+        cnt = int(np.sum(mask))
+        if cnt > 0:
+            avg_conf = float(np.mean(p[mask]))
+            avg_acc = float(np.mean(y[mask]))
+            ece += (cnt / n) * abs(avg_acc - avg_conf)
+
+    return {
+        "brier_score": round(brier, 6),
+        "ece": round(float(ece), 6),
+    }
+
+
 def compute_classification_metrics(
     y_true: np.ndarray,
     y_score: np.ndarray,
@@ -123,6 +155,7 @@ def compute_classification_metrics(
     roc_auc = float(roc_auc_score(y, s))
     recall_1pct, prec_1pct = _recall_at_fpr(y, s, 0.01)
     recall_0_5pct, _ = _recall_at_fpr(y, s, 0.005)
+    cal = compute_calibration_metrics(y, s)
 
     # F1 임계치 기준 성능
     pred_f1 = (s >= threshold_f1).astype(np.int8)
@@ -139,6 +172,8 @@ def compute_classification_metrics(
     return {
         "pr_auc": round(pr_auc, 5),
         "roc_auc": round(roc_auc, 5),
+        "brier_score": cal["brier_score"],
+        "ece": cal["ece"],
         "recall_at_fpr_1pct": round(recall_1pct, 5),
         "precision_at_fpr_1pct": round(prec_1pct, 5),
         "recall_at_fpr_0_5pct": round(recall_0_5pct, 5),

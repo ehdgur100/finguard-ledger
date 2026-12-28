@@ -96,6 +96,7 @@ def _map_ledger_error(exc: Exception) -> HTTPException:
 def _serialize_assessment(assessment: RiskAssessment) -> RiskAssessmentOut:
     reasons: list[str] = json.loads(assessment.reason_codes_json)
     snapshot: dict[str, Any] = json.loads(assessment.feature_snapshot_json)
+    ml_exp = snapshot.get("ml_explanation")
     return RiskAssessmentOut(
         id=assessment.id,
         final_score=assessment.final_score,
@@ -105,6 +106,7 @@ def _serialize_assessment(assessment: RiskAssessment) -> RiskAssessmentOut:
         reason_codes=reasons,
         reason_labels=[REASON_CODE_LABELS.get(c, c) for c in reasons],
         feature_snapshot=snapshot,
+        ml_explanation=ml_exp if isinstance(ml_exp, dict) else None,
         created_at=assessment.created_at,
     )
 
@@ -754,6 +756,7 @@ def get_analytics_benchmarks(request: Request) -> dict[str, Any]:
         "phase2_serving": _load_artifact_json("phase2_serving_benchmark.json"),
         "phase2_explain_drift": _load_artifact_json("phase2_explain_and_drift.json"),
         "phase3_infra": _load_artifact_json("phase3_infra_benchmark.json"),
+        "phase5_calibration": _load_artifact_json("phase5_calibration_report.json"),
         "runtime_infra": {
             "db_dialect": request.app.state.engine.dialect.name,
             "redis_enabled": request.app.state.feature_store is not None,

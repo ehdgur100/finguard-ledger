@@ -38,6 +38,8 @@ def test_transfer_idempotency_header_and_conflict(api_client):
     d1 = r1.json()
     assert d1["idempotent_replay"] is False
     assert d1["decision"] == "APPROVE"
+    assert d1["assessment"]["ml_explanation"] is not None
+    assert len(d1["assessment"]["ml_explanation"]["top_contributors"]) == 5
 
     r2 = api_client.post("/api/transfers", json=payload, headers=headers)
     assert r2.status_code == 200
@@ -56,6 +58,7 @@ def test_case_resolution_approve_and_reject(api_client):
     assert cases_res.status_code == 200
     cases = cases_res.json()
     assert len(cases) >= 2
+    assert cases[0]["assessment"]["ml_explanation"] is not None
 
     r_approve = api_client.post(
         f"/api/cases/{cases[0]['id']}/resolve",
@@ -127,6 +130,7 @@ def test_analytics_benchmarks_endpoint(api_client):
         "phase2_serving",
         "phase2_explain_drift",
         "phase3_infra",
+        "phase5_calibration",
         "runtime_infra",
     ):
         assert key in body

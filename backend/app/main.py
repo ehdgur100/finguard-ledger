@@ -17,8 +17,8 @@ from app.config import (
     FRONTEND_DIST_DIR,
     KAFKA_BOOTSTRAP,
     KAFKA_TRANSFER_TOPIC,
-    ONNX_MODEL_PATH,
     REDIS_URL,
+    resolve_default_onnx_path,
 )
 from app.database import create_db_engine, create_session_factory, init_db
 from app.events import EventBroker
@@ -77,7 +77,8 @@ def create_app(
     eng: Engine = create_db_engine(database_url)
     session_factory = create_session_factory(eng)
     feature_store = _build_optional_feature_store(REDIS_URL if redis_url is None else redis_url)
-    onnx_scorer = _build_optional_onnx_scorer(ONNX_MODEL_PATH if onnx_model_path is None else onnx_model_path)
+    resolved_onnx = resolve_default_onnx_path() if onnx_model_path is None else onnx_model_path
+    onnx_scorer = _build_optional_onnx_scorer(resolved_onnx)
     kafka_producer = _build_optional_producer(
         KAFKA_BOOTSTRAP if kafka_bootstrap is None else kafka_bootstrap,
         KAFKA_TRANSFER_TOPIC,

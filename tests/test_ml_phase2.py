@@ -127,3 +127,52 @@ def test_phase2_artifacts_and_onnx_parity():
         for track_key in ("ulb_real_world", "paysim_strict_pre_tx", "paysim_behavior_only"):
             assert len(explain[track_key]["global_top_10_shap"]) == 10
             assert "prediction_score_psi" in explain[track_key]["drift_audit"]
+
+
+def test_calibration_metrics_and_phase5_report():
+    """Brier/ECE 계산 정확도와 Phase 5 캘리브레이션 리포트·로컬 SHAP 출력을 검증합니다."""
+    from ml.evaluation.metrics import compute_calibration_metrics
+
+    y = np.array([0, 0, 1, 1], dtype=np.int8)
+    p_perfect = np.array([0.0, 0.0, 1.0, 1.0])
+    p_bad = np.array([0.9, 0.8, 0.2, 0.1])
+    assert compute_calibration_metrics(y, p_perfect)["brier_score"] == pytest.approx(0.0)
+    assert compute_calibration_metrics(y, p_perfect)["ece"] == pytest.approx(0.0)
+    assert compute_calibration_metrics(y, p_bad)["brier_score"] > 0.5
+
+    cal_path = ARTIFACTS_DIR / "phase5_calibration_report.json"
+    if cal_path.exists():
+        rep = json.loads(cal_path.read_text(encoding="utf-8"))
+        for track_key in ("ulb_real_world", "paysim_strict_pre_tx", "paysim_behavior_only"):
+            tr = rep["tracks"][track_key]
+            assert "calibrated_gbdt_blend" in tr
+            assert 0.0 <= tr["calibrated_gbdt_blend"]["test_brier_score"] <= 1.0
+
+    from app.config import resolve_default_onnx_path
+
+    onnx_p = resolve_default_onnx_path()
+    if onnx_p and Path(onnx_p).exists():
+        from app.fds.features import FeatureVector
+        from app.fds.onnx_scorer import OnnxRiskScorer
+
+        scorer = OnnxRiskScorer(onnx_p)
+        fv = FeatureVector(
+            amount_minor=2_500_000,
+            amount_log=float(np.log1p(2_500_000)),
+            tx_count_1m=2,
+            tx_count_10m=3,
+            amount_sum_10m=4_000_000,
+            amount_sum_10m_log=float(np.log1p(4_000_000)),
+            near_limit_count_10m=1,
+            amount_zscore=5.0,
+            is_new_beneficiary=1,
+            hour_kst=3,
+            is_night_hour=1,
+            prior_tx_count=1,
+            prior_mean_amount=150_000.0,
+        )
+        exp = scorer.explain_local(fv, top_k=5)
+        assert len(exp["top_contributors"]) == 5
+        assert 0.0 <= exp["calibrated_prob"] <= 1.0
+        assert all(np.isfinite(c["contribution"]) for c in exp["top_contributors"])
+

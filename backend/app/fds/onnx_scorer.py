@@ -1,12 +1,14 @@
-"""Phase 2 ONNX 모델을 실시간 단건(batch=1) 결제선에서 추론하는 스코어러.
+"""Phase 2·5 ONNX 모델을 실시간 단건(batch=1) 결제선에서 추론·보정·설명(SHAP)하는 스코어러.
 
-ADR-002에서 측정한 것처럼 단건 추론(batch=1)은 단일 스레드 ONNX Runtime 세션이
-Python Native 호출 오버헤드를 줄여 p99 지연시간이 3.3x~11.8x 짧습니다.
-`onnxruntime`이나 모델 파일이 없는 환경에서는 None으로 비활성화되어 기존 동작을 유지합니다.
+- 단일 스레드 ONNX Runtime 세션으로 p99 0.1ms 수준의 단건 추론을 제공합니다.
+- `paysim_behavior_calibrator.json`이 있으면 NumPy만으로 Platt/Isotonic 확률 보정을 적용합니다.
+- `best_paysim_behavior.joblib`과 `shap`이 있으면 거래별 실시간 TreeSHAP Top-5 기여도를 계산하고,
+  없는 환경(CI 등)에서는 결정적 피처 편차 기여도로 폴백합니다.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from pathlib import Path
@@ -16,7 +18,7 @@ import numpy as np
 
 from app.fds.features import FeatureVector
 
-# paysim_behavior_only 우승 GBDT 모델이 학습한 12개 피처 순서와 동일하게 유지합니다 (day_of_month 드리프트 피처 제외).
+# paysim_behavior_only 우승 GBDT 모델이 학습한 12개 피처 순서 (day_of_month 제외)
 BEHAVIOR_ONNX_FEATURES = [
     "type_is_transfer",
     "amount",
@@ -32,14 +34,46 @@ BEHAVIOR_ONNX_FEATURES = [
     "amount_vs_train_type_median",
 ]
 
-# PaySim Train 분할의 TRANSFER 중앙값(단위 보정용 기준값)
+FEATURE_LABELS_KO: dict[str, str] = {
+    "type_is_transfer": "송금 유형 여부",
+    "amount": "송금 금액(원)",
+    "amount_log1p": "송금 금액(로그)",
+    "hour_of_day": "거래 시각(시)",
+    "is_night_hour": "심야 거래 여부",
+    "hour_sin": "시간 주기(sin)",
+    "hour_cos": "시간 주기(cos)",
+    "orig_prior_tx_count": "송금인 누적 거래수",
+    "dest_prior_tx_count": "수취인 누적 거래수",
+    "dest_prior_amount_sum_log1p": "수취인 누적 입금액(로그)",
+    "dest_prior_mean_amount_log1p": "수취인 평균 입금액(로그)",
+    "amount_vs_train_type_median": "중앙값 대비 금액 배수",
+}
+
 DEFAULT_TRAIN_TRANSFER_MEDIAN = 441_368.72
 
 
-class OnnxRiskScorer:
-    """ONNX Runtime 단일 스레드 세션을 감싼 경량 추론기."""
+def _extract_positive_shap(raw: Any) -> np.ndarray:
+    if isinstance(raw, list):
+        arr = np.asarray(raw[1] if len(raw) > 1 else raw[0], dtype=np.float64)
+    else:
+        arr = np.asarray(raw, dtype=np.float64)
+    if arr.ndim == 3:
+        return arr[0, :, 1]
+    if arr.ndim == 2:
+        return arr[0]
+    return arr.reshape(-1)
 
-    def __init__(self, model_path: str | Path) -> None:
+
+class OnnxRiskScorer:
+    """ONNX Runtime 단일 스레드 추론기 + 확률 보정 + 거래별 TreeSHAP 설명기."""
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        *,
+        calibrator_path: str | Path | None = None,
+        shap_bundle_path: str | Path | None = None,
+    ) -> None:
         import onnxruntime as ort
 
         self.model_path = Path(model_path)
@@ -57,6 +91,41 @@ class OnnxRiskScorer:
         self._input_name = self._session.get_inputs()[0].name
         self._last_latency_ms: float = 0.0
 
+        models_dir = self.model_path.parent
+        cal_file = Path(calibrator_path) if calibrator_path is not None else models_dir / "paysim_behavior_calibrator.json"
+        self._calibrator: dict[str, Any] = {"method": "raw"}
+        if cal_file.is_file():
+            try:
+                loaded = json.loads(cal_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded.get("method") in ("raw", "platt", "isotonic"):
+                    self._calibrator = loaded
+            except Exception:
+                self._calibrator = {"method": "raw"}
+
+        self._shap_bundle_path = (
+            Path(shap_bundle_path) if shap_bundle_path is not None else models_dir / "best_paysim_behavior.joblib"
+        )
+        self._shap_explainer: Any | None = None
+        self._shap_init_attempted = False
+
+    def _ensure_shap_explainer(self) -> Any | None:
+        if self._shap_init_attempted:
+            return self._shap_explainer
+        self._shap_init_attempted = True
+        if not self._shap_bundle_path.is_file():
+            return None
+        try:
+            import joblib
+            import shap
+
+            bundle = joblib.load(self._shap_bundle_path)
+            if list(bundle.get("feature_cols", [])) != BEHAVIOR_ONNX_FEATURES:
+                return None
+            self._shap_explainer = shap.TreeExplainer(bundle["model"])
+        except Exception:
+            self._shap_explainer = None
+        return self._shap_explainer
+
     def _to_vector(self, features: FeatureVector) -> np.ndarray:
         """실시간 FeatureVector를 12차원 float32 배열로 변환합니다."""
         hour = float(features.hour_kst)
@@ -67,7 +136,7 @@ class OnnxRiskScorer:
         prior_sum = prior_mean * prior_cnt
 
         row = [
-            1.0,  # 송금 요청(TRANSFER)
+            1.0,
             amt,
             math.log1p(max(0.0, amt)),
             hour,
@@ -91,19 +160,110 @@ class OnnxRiskScorer:
             return float(arr[0, 1])
         return float(arr.reshape(-1)[0])
 
-    def score(self, features: FeatureVector) -> int:
-        """0~100 범위의 ONNX 모델 이상거래 점수를 반환합니다."""
+    def _calibrate_prob(self, raw_prob: float) -> float:
+        p = max(0.0, min(1.0, float(raw_prob)))
+        method = self._calibrator.get("method", "raw")
+        if method == "platt":
+            eps = 1e-6
+            pc = min(1.0 - eps, max(eps, p))
+            logit = math.log(pc / (1.0 - pc))
+            z = float(self._calibrator["coef"]) * logit + float(self._calibrator["intercept"])
+            z = max(-30.0, min(30.0, z))
+            return float(1.0 / (1.0 + math.exp(-z)))
+        if method == "isotonic":
+            xs = np.asarray(self._calibrator["x_thresholds"], dtype=np.float64)
+            ys = np.asarray(self._calibrator["y_thresholds"], dtype=np.float64)
+            return float(np.clip(np.interp(p, xs, ys), 0.0, 1.0))
+        return p
+
+    def predict_proba_detail(self, features: FeatureVector) -> dict[str, Any]:
+        """단건 추론 원본 확률, 보정 확률, 0~100 점수, 지연시간을 반환합니다."""
         vec = self._to_vector(features)
         t0 = time.perf_counter()
         outputs = self._session.run(None, {self._input_name: vec})
         self._last_latency_ms = (time.perf_counter() - t0) * 1000.0
-        prob = max(0.0, min(1.0, self._extract_prob(outputs)))
-        return int(round(prob * 100.0))
+        raw_prob = max(0.0, min(1.0, self._extract_prob(outputs)))
+        cal_prob = self._calibrate_prob(raw_prob)
+        return {
+            "raw_prob": round(raw_prob, 6),
+            "calibrated_prob": round(cal_prob, 6),
+            "score": int(round(cal_prob * 100.0)),
+            "latency_ms": round(self._last_latency_ms, 4),
+            "calibrator_method": str(self._calibrator.get("method", "raw")),
+            "vector": vec,
+        }
+
+    def score(self, features: FeatureVector) -> int:
+        """0~100 범위의 보정된 ONNX 모델 이상거래 점수를 반환합니다."""
+        return int(self.predict_proba_detail(features)["score"])
+
+    def explain_local(self, features: FeatureVector, *, top_k: int = 5) -> dict[str, Any]:
+        """거래 1건에 대한 보정 확률 및 상위 기여 피처(TreeSHAP 또는 편차 폴백)를 반환합니다."""
+        detail = self.predict_proba_detail(features)
+        vec = detail["vector"]
+        row_vals = vec[0]
+
+        explainer = self._ensure_shap_explainer()
+        method = "feature_deviation"
+        attribs: np.ndarray | None = None
+        if explainer is not None:
+            try:
+                sv = explainer.shap_values(vec)
+                parsed = _extract_positive_shap(sv)
+                if parsed.shape[0] == len(BEHAVIOR_ONNX_FEATURES) and np.all(np.isfinite(parsed)):
+                    attribs = parsed
+                    method = "tree_shap"
+            except Exception:
+                attribs = None
+
+        if attribs is None:
+            # 폴백: 휴리스틱 표준 편차 기반 기여도
+            fallback_scores = np.array(
+                [
+                    0.05,
+                    0.0,
+                    max(0.0, (row_vals[2] - 12.5) * 0.25),
+                    0.0,
+                    row_vals[4] * 0.9,
+                    row_vals[5] * 0.15,
+                    -row_vals[6] * 0.1,
+                    -min(1.0, row_vals[7] * 0.08),
+                    -min(1.0, row_vals[8] * 0.08),
+                    -min(0.8, max(0.0, (row_vals[9] - 12.0) * 0.05)),
+                    -min(0.6, max(0.0, (row_vals[10] - 12.0) * 0.05)),
+                    min(3.0, max(-0.4, (row_vals[11] - 1.0) * 0.35)),
+                ],
+                dtype=np.float64,
+            )
+            attribs = fallback_scores
+
+        order = np.argsort(np.abs(attribs))[::-1][:top_k]
+        top_contributors = [
+            {
+                "feature": BEHAVIOR_ONNX_FEATURES[int(i)],
+                "label": FEATURE_LABELS_KO.get(BEHAVIOR_ONNX_FEATURES[int(i)], BEHAVIOR_ONNX_FEATURES[int(i)]),
+                "value": round(float(row_vals[int(i)]), 4),
+                "contribution": round(float(attribs[int(i)]), 5),
+            }
+            for i in order
+        ]
+        return {
+            "method": method,
+            "model_file": self.model_path.name,
+            "raw_prob": detail["raw_prob"],
+            "calibrated_prob": detail["calibrated_prob"],
+            "calibrator_method": detail["calibrator_method"],
+            "score": detail["score"],
+            "latency_ms": detail["latency_ms"],
+            "top_contributors": top_contributors,
+        }
 
     def metadata(self) -> dict[str, Any]:
         return {
             "runtime": "ONNX Runtime (CPU, single-thread)",
             "model_file": self.model_path.name,
+            "calibrator_method": str(self._calibrator.get("method", "raw")),
+            "shap_available": self._shap_bundle_path.is_file(),
             "features": BEHAVIOR_ONNX_FEATURES,
             "last_latency_ms": round(self._last_latency_ms, 4),
         }
