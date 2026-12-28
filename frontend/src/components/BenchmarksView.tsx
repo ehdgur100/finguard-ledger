@@ -272,9 +272,9 @@ export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
           <section className="panel">
             <div className="panel-header">
               <div>
-                <h2 className="panel-title">Phase 5: 확률 캘리브레이션 및 보정 앙상블 (Raw vs Platt vs Isotonic)</h2>
+                <h2 className="panel-title">Phase 5: 확률 캘리브레이션 및 보정 앙상블 (Raw vs Platt vs Beta vs Isotonic)</h2>
                 <p className="panel-sub">
-                  VAL 내부 5-fold OOF Brier 기준으로 보정기 선정 · 보정 후 확률 스케일을 맞춘 GBDT 블렌드 가중치 비교
+                  VAL 내부 5-fold OOF에서 순위(PR-AUC)·비용 보존 조건을 통과한 후보 중 Brier 최소 보정기 선정 · 연속형(Platt/Beta) 보정 블렌드
                 </p>
               </div>
               <span className="badge badge-ok mono">단일 보정 선정: {calTrack.best_calibrated_gbdt}</span>

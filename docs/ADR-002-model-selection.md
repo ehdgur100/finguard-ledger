@@ -29,6 +29,6 @@ v1은 `IsolationForest`(30%)와 정적 룰(70%) 조합이었습니다. 실제 �
 
 ## 3. 운영 유의점 및 Phase 5 반영 사항
 - `VAL PR-AUC` 동점 타이브레이커(`ml/training/benchmark.py`): `(round(val_pr_auc, 5), -val_expected_cost_per_10k_tx, -val_brier_score)` 순으로 선정하고 XGBoost 조기 종료 기준을 `logloss`로 바꿔 `paysim_strict_pre_tx`의 조기 종료 붕괴(`F1 0.0 -> 0.9947`)를 해소했습니다.
-- 확률 보정 및 앙상블(`ml/training/calibration.py`): `ulb_real_world`에서 Platt 보정 기반 앙상블(`0.8 XGB + 0.2 PyTorch`)이 `VAL PR-AUC 0.79411`, `TEST PR-AUC 0.80631`을 기록했고, `catboost`·`pytorch_tabular_resnet`의 ECE가 90% 이상 줄었습니다.
-- 실시간 서빙 자동 연동(`backend/app/config.py`, `backend/app/fds/onnx_scorer.py`): 로컬 `models/`에 ONNX 파일이 있으면 환경변수 없이도 자동 로드해 보정 확률과 거래별 Top-5 TreeSHAP 기여도를 `ml_explanation`으로 반환합니다. 파일이 없는 CI 환경에서는 `IsolationForest` 폴백으로 동작합니다.
+- 단조 연속형 확률 보정(`ml/training/calibration.py`): `raw`, `platt`, `beta`, `isotonic` 4종을 5-fold Stratified OOF로 비교하되, 동률 계단 함수가 불균형 사기 비용을 급등시키는 `isotonic`은 비교 기준으로만 두고 운영 선정은 `(raw, platt, beta)`로 제한했습니다. `ulb_real_world`에서 Beta 보정 `pytorch_tabular_resnet`의 ECE가 `0.002488 -> 0.000123`(-95.1%)으로 줄었고, 연속형 블렌드(`0.1 LGB + 0.7 XGB + 0.2 PT`)가 `TEST PR-AUC 0.80608`, `Brier 0.000375`, `비용/1만건 299.3`을 기록했습니다.
+- 실시간 ONNX·TreeSHAP 및 수취인 이력 연동(`backend/app/fds/features.py`, `feature_store.py`, `onnx_scorer.py`): 기존 근사치 대신 실제 수취인 누적 입금 이력(`dest_prior_tx_count`, `dest_prior_amount_sum`, `dest_prior_mean_amount`)을 SQL/Redis 양쪽에서 공급하고, 운영 임계치(`base_rate`, `threshold_cost`, `threshold_f1`) 기준 단조 로그오즈 매핑으로 정상(`score=1`)과 계정 탈취형(`score=98`)을 분리했습니다. 모델 파일이 없는 CI 환경에서는 `IsolationForest` 폴백으로 동작합니다.
 - `day_of_month` 제거 이후 `paysim_behavior_only` 점수 PSI가 `0.00656(안정)`으로 내려가 시간순 드리프트 영향이 크게 줄었습니다.

@@ -233,7 +233,7 @@ export function CaseWorkbench({ cases, onRefresh }: Props) {
                         실시간 거래별 SHAP 기여도 (Top 5)
                       </span>
                       <span className="mono" style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
-                        {exp.method === 'tree_shap' ? 'TreeSHAP' : exp.method} · 보정확률 {(exp.calibrated_prob * 100).toFixed(2)}% (원본 {(exp.raw_prob * 100).toFixed(2)}%) · {exp.latency_ms.toFixed(3)}ms
+                        {exp.method === 'tree_shap' ? 'TreeSHAP' : exp.method} · {exp.calibrator_method} · 점수 {exp.score} (보정 {(exp.calibrated_prob * 100).toFixed(2)}% / 기준 {((exp.threshold_cost ?? 0.015) * 100).toFixed(2)}%) · {exp.latency_ms.toFixed(3)}ms
                       </span>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>

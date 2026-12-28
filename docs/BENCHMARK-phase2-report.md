@@ -104,27 +104,28 @@
 
 원본 JSON: [`docs/artifacts/phase5_calibration_report.json`](artifacts/phase5_calibration_report.json)
 실행 스크립트: `ml/training/calibration.py`
-방법: 검증셋(VAL) 내부 5-fold Stratified OOF로 원본(`raw`), `platt`, `isotonic`을 비교해 OOF Brier가 가장 낮은 보정기를 고르고, Platt 보정된 확률 위에서 볼록 가중치 블렌드(`calibrated_gbdt_blend`, ULB는 PyTorch 포함 `calibrated_gbdt_pt_blend`)를 탐색했습니다. 또한 XGBoost 조기 종료 기준을 `logloss`로 바꿔 포화 트랙의 과소학습을 막았습니다.
+방법: 검증셋(VAL) 내부 5-fold Stratified OOF로 원본(`raw`), `platt`, `beta`, `isotonic`을 모두 평가했습니다. 이산형 계단 보정(`isotonic`)은 동률 확률로 인해 불균형 사기 데이터에서 PR-AUC 저하와 임계치 비용 급등(예: `paysim_strict` XGBoost `5.1 -> 77.8`, `paysim_behavior` CatBoost `4,029.1 -> 4,815.6`)을 일으키므로 비교 기준선으로만 남기고, 운영 선정은 순위를 보존하는 단조 연속형 후보(`raw`, `platt`, `beta`) 중 `(VAL Brier, VAL ECE, VAL 비용)` 순으로 결정했습니다. 보정 블렌드도 모델별 연속형 최저 Brier OOF 확률 위에서 탐색했습니다.
 
-| 트랙 / 모델 | 선정 보정 | 보정 TEST PR-AUC | Brier (원본 -> 보정) | ECE (원본 -> 보정) | F1 (원본 -> 보정) | 비용/1만건 (원본 -> 보정) |
+| 트랙 / 모델 | 선정 보정 | TEST PR-AUC (isotonic 비교) | Brier (원본 -> 보정) | ECE (원본 -> 보정) | F1 (원본 -> 보정) | 비용/1만건 (원본 -> 보정 / iso) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `ulb` / `lightgbm` | isotonic | 0.78245 | 0.000390 -> 0.000412 | 0.000145 -> 0.000177 | 0.8116 -> 0.8116 | 296.7 -> 305.5 |
-| `ulb` / `xgboost` | platt | 0.79772 | 0.000407 -> 0.000396 | 0.000633 -> 0.000177 | 0.8092 -> 0.8092 | 312.5 -> 313.4 |
-| `ulb` / `catboost` | isotonic | 0.78668 | 0.000468 -> 0.000369 | 0.001375 -> 0.000124 | 0.8244 -> 0.8358 | 309.9 -> 336.2 |
-| `ulb` / `pytorch_tabular_resnet` | isotonic | 0.77570 | 0.001558 -> 0.000394 | 0.002488 -> 0.000107 | 0.8175 -> 0.8175 | 346.7 -> 338.8 |
-| `ulb` / `calibrated_gbdt_blend` (0.1/0.6/0.3) | platt blend | 0.80274 | 0.000387 | - | - | 302.0 |
-| `ulb` / `calibrated_gbdt_pt_blend` (0.8 XGB + 0.2 PT) | platt blend | 0.80631 | 0.000387 | - | - | 308.1 |
-| `paysim_strict` / `lightgbm` | isotonic | 0.99674 | 0.000004 -> 0.000026 | 0.000028 -> 0.000029 | 0.8591 -> 0.9977 | 2.5 -> 36.2 |
-| `paysim_strict` / `xgboost` (`logloss`) | isotonic | 0.99790 | 0.000016 -> 0.000019 | 0.000013 -> 0.000024 | 0.9947 -> 0.9949 | 5.1 -> 77.8 |
-| `paysim_strict` / `catboost` | isotonic | 0.99767 | 0.000007 -> 0.000020 | 0.000026 -> 0.000021 | 0.9983 -> 0.9983 | 5.0 -> 25.3 |
-| `paysim_strict` / `calibrated_gbdt_blend` (0.95 XGB + 0.05 CB) | platt blend | 0.99991 | 0.000015 | - | - | 3.9 |
-| `paysim_behavior` / `lightgbm` | isotonic | 0.51313 | 0.005019 -> 0.005412 | 0.003147 -> 0.004478 | 0.4068 -> 0.4076 | 3,938.3 -> 3,919.7 |
-| `paysim_behavior` / `xgboost` | isotonic | 0.51989 | 0.006022 -> 0.005204 | 0.010028 -> 0.004446 | 0.4898 -> 0.4898 | 4,111.6 -> 4,312.1 |
-| `paysim_behavior` / `catboost` | isotonic | 0.52863 | 0.005205 -> 0.005048 | 0.006119 -> 0.004087 | 0.5171 -> 0.5174 | 4,029.1 -> 4,815.6 |
-| `paysim_behavior` / `calibrated_gbdt_blend` (0/0/1) | platt blend | 0.55316 | 0.005341 | - | - | 3,991.2 |
+| `ulb` / `lightgbm` | platt | 0.80131 (0.78245) | 0.000390 -> 0.000390 | 0.000145 -> 0.000177 | 0.8116 -> 0.8116 | 296.7 -> 304.6 (305.5) |
+| `ulb` / `xgboost` | platt | 0.79772 (0.76175) | 0.000407 -> 0.000396 | 0.000633 -> 0.000177 | 0.8092 -> 0.8092 | 312.5 -> 313.4 (306.3) |
+| `ulb` / `catboost` | platt | 0.80576 (0.78668) | 0.000468 -> 0.000391 | 0.001375 -> 0.000238 | 0.8244 -> 0.8358 | 309.9 -> 313.4 (336.2) |
+| `ulb` / `pytorch_tabular_resnet` | beta | 0.80756 (0.77570) | 0.001558 -> 0.000395 | 0.002488 -> 0.000123 | 0.8175 -> 0.8235 | 346.7 -> 312.5 (338.8) |
+| `ulb` / `calibrated_gbdt_blend` (0.1/0.6/0.3) | smooth blend | 0.80274 | 0.000387 | 0.000195 | 0.8088 | 302.0 |
+| `ulb` / `calibrated_gbdt_pt_blend` (0.1 LGB + 0.7 XGB + 0.2 PT) | smooth blend | 0.80608 | 0.000375 | 0.000126 | 0.8271 | 299.3 |
+| `paysim_strict` / `lightgbm` | beta | 0.99977 (0.99674) | 0.000004 -> 0.000006 | 0.000028 -> 0.000064 | 0.8591 -> 0.9983 | 2.5 -> 10.1 (36.2) |
+| `paysim_strict` / `xgboost` (`logloss`) | raw | 0.99990 (0.99790) | 0.000016 -> 0.000016 | 0.000013 -> 0.000013 | 0.9947 -> 0.9947 | 5.1 -> 5.1 (77.8) |
+| `paysim_strict` / `catboost` | beta | 0.99998 (0.99767) | 0.000007 -> 0.000008 | 0.000026 -> 0.000039 | 0.9983 -> 0.9982 | 5.0 -> 4.3 (25.3) |
+| `paysim_strict` / `calibrated_gbdt_blend` (0.95 XGB + 0.05 CB) | smooth blend | 0.99990 | 0.000016 | 0.000017 | 0.9949 | 3.9 |
+| `paysim_behavior` / `lightgbm` | platt | 0.53635 (0.51313) | 0.005019 -> 0.005590 | 0.003147 -> 0.004961 | 0.4068 -> 0.4065 | 3,938.3 -> 3,938.4 (3,919.7) |
+| `paysim_behavior` / `xgboost` | platt | 0.54606 (0.51989) | 0.006022 -> 0.005728 | 0.010028 -> 0.005373 | 0.4898 -> 0.4890 | 4,111.6 -> 4,313.5 (4,312.1) |
+| `paysim_behavior` / `catboost` | beta | 0.55316 (0.52863) | 0.005205 -> 0.005339 | 0.006119 -> 0.004798 | 0.5171 -> 0.5151 | 4,029.1 -> 3,992.5 (4,815.6) |
+| `paysim_behavior` / `calibrated_gbdt_blend` (0/0/1) | smooth blend | 0.55316 | 0.005339 | 0.004798 | 0.5151 | 3,992.5 |
 
 정리:
-- 확률 스케일이 제각각이던 `ulb_real_world`에서 Platt 보정 후 블렌딩하자 기존 `[0, 1, 0]` 단일 선택 대신 `0.8 XGB + 0.2 PyTorch TabularResNet`(`VAL PR-AUC 0.79411`, `TEST PR-AUC 0.80631`)과 `0.1 LGB + 0.6 XGB + 0.3 CB`(`TEST PR-AUC 0.80274`, `Cost/10k 302.0`)가 의미 있게 결합되었습니다.
-- `ulb_real_world` PyTorch TabularResNet은 Isotonic 보정으로 Brier `0.001558 -> 0.000394`(-74.7%), ECE `0.002488 -> 0.000107`(-95.7%)로 줄었습니다. 다만 Isotonic은 구간별 계단 함수 특성상 동점 확률이 생겨 순위 지표(PR-AUC)는 단조 매끄러운 Platt 보정 쪽이 더 잘 유지됩니다.
-- `paysim_strict_pre_tx` `xgboost`는 `eval_metric="logloss"`로 바꾸자 조기 종료 문제가 사라져 `F1 0.0000 -> 0.9947`, `Cost/10k 7,706.73 -> 5.1`로 정상화되었습니다.
-- `paysim_behavior_only` 우승 `catboost`는 Isotonic 보정 시 Brier(`0.005205 -> 0.005048`)·ECE(`0.006119 -> 0.004087`)·F1(`0.5171 -> 0.5174`)이 개선됐지만, 계단형 임계치 특성상 비용 기준 손실(`4,029.1 -> 4,815.6`)은 다소 늘었습니다. 실시간 서빙 스코어러는 `models/paysim_behavior_calibrator.json`을 NumPy로 직접 적용합니다.
+- 단조 연속형 후보(`raw`, `platt`, `beta`)로 운영 선정을 제한한 결과 모든 모델에서 `TEST PR-AUC`가 원본과 동일하게 유지됐고 `isotonic` 특유의 비용 급등(`77.8`, `4,815.6`)이 해소되었습니다.
+- `ulb_real_world`에서 `pytorch_tabular_resnet`은 Beta 보정으로 Brier `0.001558 -> 0.000395`(-74.6%), ECE `0.002488 -> 0.000123`(-95.1%), 비용/1만건 `346.7 -> 312.5`로 개선됐고, 연속형 보정 블렌드(`0.1 LGB + 0.7 XGB + 0.2 PT`)는 `TEST PR-AUC 0.80608`, `Brier 0.000375`, `비용/1만건 299.3`을 기록했습니다.
+- `paysim_strict_pre_tx` `xgboost`는 `eval_metric="logloss"` 수정으로 `F1 0.0000 -> 0.9947`, `비용/1만건 5.1`을 유지했고, `catboost` Beta 보정은 `비용/1만건 5.0 -> 4.3`으로 내려갔습니다.
+- `paysim_behavior_only` 서빙 `catboost`는 Beta 보정기(`models/paysim_behavior_calibrator.json`, `threshold_cost=0.033384`)와 실제 수취인 입금 이력(`dest_prior_tx_count`, `dest_prior_amount_sum`, `dest_prior_mean_amount`, SQL/Redis 양쪽 반영), 운영 임계치 앵커 기반 점수 매핑(`_prob_to_risk_score`)을 적용해 정상 거래(`raw=0.000166, cal=0.000018, score=1`)와 계정 탈취형 거래(`raw=0.993511, cal=0.924301, score=98`)를 뚜렷하게 분리했습니다.
+

@@ -49,6 +49,7 @@ export interface MlExplanation {
   model_file: string
   raw_prob: number
   calibrated_prob: number
+  threshold_cost?: number
   calibrator_method: string
   score: number
   iso_score?: number

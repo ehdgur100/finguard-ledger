@@ -193,8 +193,8 @@ docker compose down
 ## Phase 5: 확률 캘리브레이션, 실시간 ONNX 자동 연동, 거래별 TreeSHAP
 
 - 비용·Brier 동점 타이브레이커 및 `logloss` 조기 종료: `ml/evaluation/metrics.py`에 Brier·ECE를 추가하고 `ml/training/benchmark.py`에서 `VAL PR-AUC` 동점 시 기대 비용과 Brier로 선정하도록 변경했습니다.
-- 5-fold OOF 확률 캘리브레이션 및 보정 앙상블 (`ml/training/calibration.py`): `ulb_real_world`에서 PyTorch TabularResNet Isotonic 보정으로 Brier `0.001558 -> 0.000394`(-74.7%), ECE `0.002488 -> 0.000107`(-95.7%)을 기록했고, Platt 보정 앙상블(`0.8 XGB + 0.2 PyTorch`)이 `VAL PR-AUC 0.79411 / TEST 0.80631`로 올랐습니다. `paysim_strict_pre_tx` XGBoost는 `F1 0.0000 -> 0.9947`로 정상화되었습니다.
-- 실시간 ONNX·TreeSHAP 자동 연동 (`backend/app/fds/onnx_scorer.py`, `CaseWorkbench.tsx`, `BenchmarksView.tsx`): 로컬 모델이 있으면 FastAPI 기동 시 `ONNX Runtime` + NumPy 보정기 + 거래별 Top-5 TreeSHAP 기여도를 자동 활성화해 심사 화면에 바로 표시합니다.
+- 단조 연속형 5-fold OOF 확률 보정 (`ml/training/calibration.py`): `raw`, `platt`, `beta`, `isotonic` 4종을 비교하되 동률 계단 함수로 비용이 급등하는 `isotonic`은 비교 기준으로만 두고 운영 선정은 `(raw, platt, beta)`로 제한했습니다. `ulb_real_world`에서 PyTorch TabularResNet Beta 보정이 Brier `0.001558 -> 0.000395`(-74.6%), ECE `0.002488 -> 0.000123`(-95.1%), 비용/1만건 `346.7 -> 312.5`로 개선됐고, 연속형 블렌드(`0.1 LGB + 0.7 XGB + 0.2 PT`)가 `TEST PR-AUC 0.80608`, `비용/1만건 299.3`을 기록했습니다. `paysim_behavior_only` 서빙 `catboost`는 Beta 보정으로 `TEST PR-AUC 0.55316`을 유지하며 비용 `4,029.1 -> 3,992.5`로 줄었습니다.
+- 실시간 ONNX·TreeSHAP 및 수취인 이력 연동 (`backend/app/fds/features.py`, `feature_store.py`, `onnx_scorer.py`): 실제 수취인 입금 이력(`dest_prior_*`)을 SQL/Redis 양쪽에서 반영하고 운영 임계치 앵커 매핑(`_prob_to_risk_score`)을 적용해 정상(`score=1`)과 계정 탈취형(`score=98`)을 뚜렷하게 구분합니다.
 - 캘리브레이션 재실행: `PYTHONPATH=backend:. .venv/bin/python -u -m ml.training.calibration`
 
 
