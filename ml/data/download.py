@@ -34,8 +34,17 @@ PAYSIM_FALLBACK_PARQUET_URLS = [
 # 2차 후보: ULB Credit Card Fraud (OpenML 1597, 실제 유럽 카드 거래 284,807건)
 ULB_ARFF_URL = "https://www.openml.org/data/v1/download/1673544/creditcard.arff"
 
+# 3차 후보: IEEE-CIS Fraud Detection (Vesta Corp 실제 전자상거래 결제 590,540건, 비PCA 원본 피처)
+IEEE_TRANSACTION_URL = (
+    "https://huggingface.co/datasets/aliceczr/ieee-fraud-detection/resolve/main/train_transaction.csv"
+)
+IEEE_IDENTITY_URL = (
+    "https://huggingface.co/datasets/aliceczr/ieee-fraud-detection/resolve/main/train_identity.csv"
+)
+
 PAYSIM_PARQUET_PATH = RAW_DATA_DIR / "paysim.parquet"
 ULB_PARQUET_PATH = RAW_DATA_DIR / "ulb_creditcard.parquet"
+IEEE_PARQUET_PATH = RAW_DATA_DIR / "ieee_cis.parquet"
 
 # 636만 행 메모리 폭증을 막기 위한 명시적 저용량 dtype 스키마
 PAYSIM_DTYPES = {
@@ -225,16 +234,80 @@ def download_ulb(*, force: bool = False, keep_raw: bool = False) -> Path:
     return ULB_PARQUET_PATH
 
 
+def download_ieee_cis(*, force: bool = False, keep_raw: bool = False) -> Path:
+    """IEEE-CIS 실제 전자상거래 결제 사기(590,540건)를 청크 로딩으로 병합해 Parquet 저장합니다."""
+    if IEEE_PARQUET_PATH.exists() and not force:
+        row_count = len(pd.read_parquet(IEEE_PARQUET_PATH, columns=["TransactionID"]))
+        print(f"[건너뜀] 이미 존재합니다: {IEEE_PARQUET_PATH} ({row_count:,}행)")
+        return IEEE_PARQUET_PATH
+
+    tx_csv = RAW_DATA_DIR / "ieee_train_transaction.csv"
+    id_csv = RAW_DATA_DIR / "ieee_train_identity.csv"
+    try:
+        if not tx_csv.exists() or force:
+            _stream_download(IEEE_TRANSACTION_URL, tx_csv)
+        if not id_csv.exists() or force:
+            _stream_download(IEEE_IDENTITY_URL, id_csv)
+
+        print("[변환] IEEE-CIS identity 적재 및 transaction 청크 병합 중...")
+        id_df = pd.read_csv(id_csv, low_memory=False)
+        id_df["TransactionID"] = id_df["TransactionID"].astype("int32")
+        for col in id_df.columns:
+            if col == "TransactionID":
+                continue
+            if pd.api.types.is_string_dtype(id_df[col]) or pd.api.types.is_object_dtype(id_df[col]):
+                id_df[col] = id_df[col].astype("string")
+            else:
+                id_df[col] = pd.to_numeric(id_df[col], errors="coerce").astype("float32")
+
+        chunks: list[pd.DataFrame] = []
+        for idx, chunk in enumerate(pd.read_csv(tx_csv, chunksize=100_000, low_memory=False)):
+            chunk["TransactionID"] = chunk["TransactionID"].astype("int32")
+            chunk["isFraud"] = chunk["isFraud"].astype("int8")
+            chunk["TransactionDT"] = chunk["TransactionDT"].astype("int32")
+            for col in chunk.columns:
+                if col in ("TransactionID", "isFraud", "TransactionDT"):
+                    continue
+                if pd.api.types.is_string_dtype(chunk[col]) or pd.api.types.is_object_dtype(chunk[col]):
+                    chunk[col] = chunk[col].astype("string")
+                else:
+                    chunk[col] = pd.to_numeric(chunk[col], errors="coerce").astype("float32")
+            merged = chunk.merge(id_df, on="TransactionID", how="left")
+            chunks.append(merged)
+            print(f"  - 청크 {idx + 1} 병합 완료 ({len(merged):,}행)")
+
+        df = pd.concat(chunks, ignore_index=True)
+        for col in df.columns:
+            if pd.api.types.is_string_dtype(df[col]) or pd.api.types.is_object_dtype(df[col]):
+                df[col] = df[col].astype("category")
+        df.to_parquet(IEEE_PARQUET_PATH, engine="pyarrow", compression="snappy", index=False)
+        print(
+            f"[완료] IEEE-CIS Parquet 저장: {IEEE_PARQUET_PATH} "
+            f"({len(df):,}행, {df.shape[1]}열, 사기={int(df['isFraud'].sum()):,}건, "
+            f"{IEEE_PARQUET_PATH.stat().st_size / (1024 * 1024):.1f} MB)"
+        )
+    finally:
+        if not keep_raw:
+            for p in (tx_csv, id_csv):
+                if p.exists():
+                    p.unlink()
+                    print(f"[정리] 원본 CSV 삭제 완료: {p.name}")
+    return IEEE_PARQUET_PATH
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="공개 금융 이상거래 데이터셋(PaySim, ULB) 다운로드 및 변환")
+    parser = argparse.ArgumentParser(description="공개 금융 이상거래 데이터셋(PaySim, ULB, IEEE-CIS) 다운로드 및 변환")
     parser.add_argument("--force", action="store_true", help="기존 Parquet 파일이 있어도 다시 다운로드")
     parser.add_argument("--keep-raw", action="store_true", help="변환 후 원본 CSV/ARFF 파일을 삭제하지 않고 유지")
+    parser.add_argument("--skip-ieee", action="store_true", help="IEEE-CIS 다운로드를 건너뜀")
     args = parser.parse_args()
 
     RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
     download_paysim(force=args.force, keep_raw=args.keep_raw)
     download_ulb(force=args.force, keep_raw=args.keep_raw)
-    print("[전체 완료] Phase 1 공개 데이터셋 준비가 끝났습니다.")
+    if not args.skip_ieee:
+        download_ieee_cis(force=args.force, keep_raw=args.keep_raw)
+    print("[전체 완료] 공개 금융 데이터셋 준비가 끝났습니다.")
 
 
 if __name__ == "__main__":
