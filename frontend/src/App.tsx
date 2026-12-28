@@ -38,7 +38,7 @@ const VIEW_META: Record<ViewTab, { title: string; desc: string }> = {
   },
   benchmarks: {
     title: '모델 · 인프라 벤치마크',
-    desc: 'Phase 2(최대 8종 모델·ONNX·SHAP·PSI) 및 Phase 3(PostgreSQL·Redis·Redpanda) 실측 지표를 조회합니다.',
+    desc: 'Phase 2(ULB·PaySim), Phase 3(인프라), Phase 5(확률 보정), Phase 7(IEEE-CIS 59만 건 실거래) 실측 지표를 조회합니다.',
   },
 }
 

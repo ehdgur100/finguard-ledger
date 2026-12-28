@@ -10,7 +10,7 @@ flowchart LR
     Idem -->|중복 키 + 동일 요청| Replay["기존 응답 반환 (재기표 없음)"]
     Idem -->|중복 키 + 변조 요청| Conflict["HTTP 409 Conflict"]
     Idem -->|신규 요청| Lock["정렬된 계좌 잠금"]
-    Lock --> FDS["실시간 FDS<br/>룰 70% + IsolationForest 30%"]
+    Lock --> FDS["실시간 하이브리드 FDS<br/>룰 + ONNX 보정 CatBoost/TreeSHAP + IF"]
     FDS -->|APPROVE 0~49| Post["TRANSFER 전표 기표<br/>송금인 차변 / 수취인 대변"]
     FDS -->|HOLD 50~79| Hold["TRANSFER_HOLD 격리 기표<br/>송금인 차변 / 보류 에스크로 대변"]
     FDS -->|BLOCK 80~100| Block["즉시 차단 (전표 미생성)"]
@@ -34,20 +34,25 @@ finguard-ledger/
 │   │   ├── service.py          # 복식부기 기표, 송금, 보류, 승인정산/역분개, 계좌동결
 │   │   └── reconciliation.py   # 5가지 회계 불변조건 정산 대사
 │   ├── fds/
-│   │   ├── features.py         # Velocity, Structuring, Z-score, 심야/신규 수취인 피처 추출
+│   │   ├── features.py         # Velocity, Structuring, Z-score, 수취인 이력(dest_prior_*)
+│   │   ├── feature_store.py    # Redis 7 슬라이딩 윈도우 피처 스토어 (SQL 폴백 지원)
 │   │   ├── rules.py            # 동적 임계치 기반 룰 평가기
 │   │   ├── ml_model.py         # IsolationForest 이상치 탐지기
-│   │   └── engine.py           # 룰(70%) + ML(30%) 하이브리드 FDS 엔진
+│   │   ├── onnx_scorer.py      # PaySim ONNX Runtime 추론, Beta/Platt 보정, TreeSHAP
+│   │   ├── ieee_scorer.py      # IEEE-CIS 실거래 샘플 ONNX 추론 및 보정·SHAP 응답기
+│   │   └── engine.py           # 룰 + ONNX 보정 점수/IF 하이브리드 FDS 엔진
+│   ├── data/
+│   │   └── sample_ieee_transactions.json # IEEE-CIS 테스트 실거래 샘플 12건
 │   ├── simulator/
-│   │   ├── seed.py             # 초기 계좌 8개 + 정상 18건 + 보류 2건 + 차단 1건 시드
+│   │   ├── seed.py             # 초기 계좌 10개 및 시드 거래 생성
 │   │   └── engine.py           # 실시간 트래픽 생성기 및 5가지 시나리오 실행기
 │   └── api/
-│       └── routes.py           # REST, SSE 엔드포인트
+│       └── routes.py           # REST, SSE, IEEE-CIS 및 벤치마크 엔드포인트
 ├── ml/
-│   ├── data/                   # PaySim, ULB 수집 및 EDA / 누수 점검
-│   ├── features/               # 시간순 분할 및 Parquet 피처 파이프라인
-│   ├── evaluation/             # PR-AUC, Recall@FPR, 비용 지표, PSI 드리프트
-│   ├── training/               # 7종 모델 벤치마크(MLflow, Optuna), PyTorch TabularResNet
+│   ├── data/                   # PaySim, ULB, IEEE-CIS 수집 및 EDA/누수 점검
+│   ├── features/               # pipeline.py(ULB/PaySim), ieee_cis.py(시간순 135피처)
+│   ├── evaluation/             # PR-AUC, Recall@FPR, Brier/ECE, 비용 지표, PSI 드리프트
+│   ├── training/               # benchmark.py, calibration.py, benchmark_ieee_cis.py, PyTorch
 │   └── serving/                # ONNX 변환 및 레이턴시 측정, SHAP 설명기
 ├── notebooks/
 │   └── train_pytorch_gpu.ipynb # RTX 4060 Ti / Colab GPU 학습용 노트북
@@ -58,7 +63,8 @@ finguard-ledger/
     ├── test_fds_engine.py
     ├── test_api_e2e.py
     ├── test_ml_pipeline.py
-    └── test_ml_phase2.py
+    ├── test_ml_phase2.py
+    └── test_phase3_infra.py
 ```
 
 ## 주요 구현 내용

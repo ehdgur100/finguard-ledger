@@ -503,7 +503,7 @@ def main() -> None:
                 "email_domain": str(te_df.iloc[idx]["P_emaildomain_raw"]),
                 "device_type": str(te_df.iloc[idx]["DeviceType_raw"]),
                 "cached_cal_prob": round(float(win_cal_te[idx]), 5),
-                "features": {feat_cols[j]: round(float(row_v[j]), 4) for j in range(len(feat_cols))},
+                "features": {feat_cols[j]: float(row_v[j]) for j in range(len(feat_cols))},
                 "top_contributors": [{"feature": feat_cols[int(j)], "value": round(float(row_v[int(j)]), 4), "contribution": round(float(sv_1d[int(j)]), 4)} for j in ti],
             }
         )

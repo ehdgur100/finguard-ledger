@@ -142,6 +142,13 @@ export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
                 {runtime.onnx_enabled ? '활성' : 'IsolationForest'}
               </span>
             </div>
+            <div className="infra-pill">
+              <ShieldCheck size={14} />
+              <span>IEEE-CIS ONNX</span>
+              <span className={`badge ${runtime.ieee_onnx_enabled ? 'badge-ok' : 'badge-neutral'}`}>
+                {runtime.ieee_onnx_enabled ? '활성' : '캐시 폴백'}
+              </span>
+            </div>
           </div>
         </div>
       </section>

@@ -662,8 +662,8 @@
     "onnx_size_kb": 4549.89,
     "max_abs_diff_vs_native": 1e-06,
     "parity_passed": true,
-    "single_p50_ms": 0.0869,
-    "single_p99_ms": 1.376
+    "single_p50_ms": 0.0727,
+    "single_p99_ms": 0.17
   },
-  "total_time_sec": 36.63
+  "total_time_sec": 35.57
 }
