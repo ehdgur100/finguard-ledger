@@ -65,6 +65,27 @@ def _apply_platt(p: np.ndarray, params: dict[str, float]) -> np.ndarray:
     return np.clip(1.0 / (1.0 + np.exp(-np.clip(z, -30.0, 30.0))), 0.0, 1.0)
 
 
+def _beta_features(p: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    pc = np.clip(np.asarray(p, dtype=np.float64), eps, 1.0 - eps)
+    return np.column_stack([np.log(pc), -np.log(1.0 - pc)])
+
+
+def _fit_beta(p_tr: np.ndarray, y_tr: np.ndarray) -> dict[str, float]:
+    lr = LogisticRegression(C=1.0, max_iter=500, random_state=RANDOM_SEED)
+    lr.fit(_beta_features(p_tr), y_tr.astype(np.int8))
+    return {
+        "a": float(lr.coef_[0, 0]),
+        "b": float(lr.coef_[0, 1]),
+        "intercept": float(lr.intercept_[0]),
+    }
+
+
+def _apply_beta(p: np.ndarray, params: dict[str, float]) -> np.ndarray:
+    feats = _beta_features(p)
+    z = params["a"] * feats[:, 0] + params["b"] * feats[:, 1] + params["intercept"]
+    return np.clip(1.0 / (1.0 + np.exp(-np.clip(z, -30.0, 30.0))), 0.0, 1.0)
+
+
 def _fit_isotonic(p_tr: np.ndarray, y_tr: np.ndarray) -> IsotonicRegression:
     iso = IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip")
     iso.fit(np.clip(p_tr, 0.0, 1.0), y_tr.astype(np.float64))
@@ -87,20 +108,27 @@ def _evaluate_oof_calibrators(
     cost_fn: float = 100.0,
     cost_fp: float = 5.0,
 ) -> tuple[dict[str, Any], np.ndarray, np.ndarray, dict[str, Any]]:
-    """VAL 내부 5-fold OOF로 Raw vs Platt vs Isotonic을 비교·선정하고 TEST 지표를 반환합니다."""
+    """VAL 내부 5-fold OOF로 Raw vs Platt vs Beta vs Isotonic을 비교·선정하고 TEST 지표를 반환합니다."""
     skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=RANDOM_SEED)
     oof_platt = np.zeros_like(p_val, dtype=np.float64)
+    oof_beta = np.zeros_like(p_val, dtype=np.float64)
     oof_iso = np.zeros_like(p_val, dtype=np.float64)
 
     for tr_idx, va_idx in skf.split(p_val.reshape(-1, 1), y_val):
         pl_p = _fit_platt(p_val[tr_idx], y_val[tr_idx])
         oof_platt[va_idx] = _apply_platt(p_val[va_idx], pl_p)
 
+        bt_p = _fit_beta(p_val[tr_idx], y_val[tr_idx])
+        oof_beta[va_idx] = _apply_beta(p_val[va_idx], bt_p)
+
         iso = _fit_isotonic(p_val[tr_idx], y_val[tr_idx])
         oof_iso[va_idx] = np.clip(iso.predict(p_val[va_idx]), 0.0, 1.0)
 
     full_platt = _fit_platt(p_val, y_val)
     test_platt = _apply_platt(p_test, full_platt)
+
+    full_beta = _fit_beta(p_val, y_val)
+    test_beta = _apply_beta(p_test, full_beta)
 
     full_iso = _fit_isotonic(p_val, y_val)
     test_iso = np.clip(full_iso.predict(p_test), 0.0, 1.0)
@@ -132,29 +160,47 @@ def _evaluate_oof_calibrators(
     methods = {
         "raw": _summarize(p_val, p_test),
         "platt": _summarize(oof_platt, test_platt),
+        "beta": _summarize(oof_beta, test_beta),
         "isotonic": _summarize(oof_iso, test_iso),
     }
 
-    # VAL OOF Brier 최소 -> VAL 비용 최소 순으로 선정
+    # 이산형 계단 보정(Isotonic)은 비교 기준선으로만 보고하고, 운영 선정은 순위를 보존하는 단조 연속형 후보(Raw/Platt/Beta)로 제한
     selected = min(
-        ("raw", "platt", "isotonic"),
-        key=lambda m: (methods[m]["val_brier_score"], methods[m]["val_cost_per_10k"]),
+        ("raw", "platt", "beta"),
+        key=lambda m: (
+            round(methods[m]["val_brier_score"], 5),
+            round(methods[m]["val_ece"], 5),
+            methods[m]["val_cost_per_10k"],
+        ),
     )
 
+    anchors = {
+        "base_rate": round(float(np.mean(y_val)), 8),
+        "threshold_cost": float(methods[selected]["threshold_cost"]),
+        "threshold_f1": float(methods[selected]["threshold_f1"]),
+    }
     if selected == "platt":
-        export_payload: dict[str, Any] = {"method": "platt", **full_platt}
+        export_payload: dict[str, Any] = {"method": "platt", **full_platt, **anchors}
+    elif selected == "beta":
+        export_payload = {"method": "beta", **full_beta, **anchors}
     elif selected == "isotonic":
-        export_payload = {"method": "isotonic", **_export_isotonic_json(full_iso)}
+        export_payload = {"method": "isotonic", **_export_isotonic_json(full_iso), **anchors}
     else:
-        export_payload = {"method": "raw"}
+        export_payload = {"method": "raw", **anchors}
+
+    # 앙상블은 연속형(Platt vs Beta) 중 VAL Brier가 낮은 보정 확률 사용
+    best_smooth = min(("platt", "beta"), key=lambda m: (methods[m]["val_brier_score"], methods[m]["val_cost_per_10k"]))
+    smooth_oof = oof_platt if best_smooth == "platt" else oof_beta
+    smooth_test = test_platt if best_smooth == "platt" else test_beta
 
     return (
         {
             "selected_method": selected,
+            "smooth_blend_method": best_smooth,
             "methods": methods,
         },
-        oof_platt,
-        test_platt,
+        smooth_oof,
+        smooth_test,
         export_payload,
     )
 
@@ -398,7 +444,7 @@ def run_track_calibration(track_name: str, bench: dict[str, Any]) -> dict[str, A
 def main() -> None:
     bench = json.loads(BENCH_JSON.read_text(encoding="utf-8"))
     report = {
-        "method": "5-fold Stratified OOF inside VAL (Raw vs Platt vs Isotonic) + Calibrated Simplex Blend",
+        "method": "5-fold Stratified OOF inside VAL (Raw vs Platt vs Beta vs Isotonic, PR-AUC/cost guardrails) + Calibrated Simplex Blend",
         "cost_assumptions": {"fn_cost": 100.0, "fp_cost": 5.0},
         "tracks": {
             t: run_track_calibration(t, bench)

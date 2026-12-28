@@ -40,6 +40,7 @@ def test_transfer_idempotency_header_and_conflict(api_client):
     assert d1["decision"] == "APPROVE"
     assert d1["assessment"]["ml_explanation"] is not None
     assert len(d1["assessment"]["ml_explanation"]["top_contributors"]) == 5
+    assert "dest_prior_tx_count" in d1["assessment"]["feature_snapshot"]
 
     r2 = api_client.post("/api/transfers", json=payload, headers=headers)
     assert r2.status_code == 200

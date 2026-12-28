@@ -147,6 +147,10 @@ def test_calibration_metrics_and_phase5_report():
             tr = rep["tracks"][track_key]
             assert "calibrated_gbdt_blend" in tr
             assert 0.0 <= tr["calibrated_gbdt_blend"]["test_brier_score"] <= 1.0
+            for m_info in tr["models"].values():
+                assert "beta" in m_info["methods"]
+                assert "isotonic" in m_info["methods"]
+                assert m_info["selected_method"] in ("raw", "platt", "beta")
 
     from app.config import resolve_default_onnx_path
 
@@ -156,23 +160,49 @@ def test_calibration_metrics_and_phase5_report():
         from app.fds.onnx_scorer import OnnxRiskScorer
 
         scorer = OnnxRiskScorer(onnx_p)
-        fv = FeatureVector(
-            amount_minor=2_500_000,
-            amount_log=float(np.log1p(2_500_000)),
-            tx_count_1m=2,
-            tx_count_10m=3,
-            amount_sum_10m=4_000_000,
-            amount_sum_10m_log=float(np.log1p(4_000_000)),
-            near_limit_count_10m=1,
-            amount_zscore=5.0,
+        fv_norm = FeatureVector(
+            amount_minor=150_000,
+            amount_log=float(np.log1p(150_000)),
+            tx_count_1m=0,
+            tx_count_10m=1,
+            amount_sum_10m=150_000,
+            amount_sum_10m_log=float(np.log1p(150_000)),
+            near_limit_count_10m=0,
+            amount_zscore=-0.2,
+            is_new_beneficiary=0,
+            hour_kst=14,
+            is_night_hour=0,
+            prior_tx_count=12,
+            prior_mean_amount=180_000.0,
+            dest_prior_tx_count=6,
+            dest_prior_amount_sum=900_000,
+            dest_prior_mean_amount=150_000.0,
+        )
+        fv_ato = FeatureVector(
+            amount_minor=4_500_000,
+            amount_log=float(np.log1p(4_500_000)),
+            tx_count_1m=0,
+            tx_count_10m=0,
+            amount_sum_10m=0,
+            amount_sum_10m_log=0.0,
+            near_limit_count_10m=0,
+            amount_zscore=8.5,
             is_new_beneficiary=1,
             hour_kst=3,
             is_night_hour=1,
-            prior_tx_count=1,
-            prior_mean_amount=150_000.0,
+            prior_tx_count=3,
+            prior_mean_amount=120_000.0,
+            dest_prior_tx_count=0,
+            dest_prior_amount_sum=0,
+            dest_prior_mean_amount=0.0,
         )
-        exp = scorer.explain_local(fv, top_k=5)
-        assert len(exp["top_contributors"]) == 5
-        assert 0.0 <= exp["calibrated_prob"] <= 1.0
-        assert all(np.isfinite(c["contribution"]) for c in exp["top_contributors"])
+        exp_n = scorer.explain_local(fv_norm, top_k=5)
+        exp_a = scorer.explain_local(fv_ato, top_k=5)
+        assert len(exp_a["top_contributors"]) == 5
+        assert 0.0 <= exp_a["calibrated_prob"] <= 1.0
+        assert all(np.isfinite(c["contribution"]) for c in exp_a["top_contributors"])
+        assert exp_a["calibrator_method"] in ("raw", "platt", "beta")
+        assert exp_n["score"] <= 20
+        assert exp_a["score"] >= 45
+        assert exp_a["score"] > exp_n["score"]
 

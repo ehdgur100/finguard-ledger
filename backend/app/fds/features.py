@@ -44,6 +44,9 @@ class FeatureVector:
     is_night_hour: int
     prior_tx_count: int
     prior_mean_amount: float
+    dest_prior_tx_count: int = 0
+    dest_prior_amount_sum: int = 0
+    dest_prior_mean_amount: float = 0.0
 
     def to_model_row(self) -> list[float]:
         """Return ordered numerical vector for IsolationForest."""
@@ -64,6 +67,7 @@ class FeatureVector:
         data["amount_sum_10m_log"] = round(self.amount_sum_10m_log, 3)
         data["amount_zscore"] = round(self.amount_zscore, 2)
         data["prior_mean_amount"] = round(self.prior_mean_amount)
+        data["dest_prior_mean_amount"] = round(self.dest_prior_mean_amount)
         return data
 
 
@@ -107,6 +111,9 @@ def extract_features(
             mean = FALLBACK_MEAN_AMOUNT
             effective_std = FALLBACK_STD_AMOUNT
         is_new_beneficiary = int(stats["is_new_beneficiary"])
+        dest_prior_tx_count = int(stats.get("dest_prior_tx_count", 0))
+        dest_prior_amount_sum = int(stats.get("dest_prior_amount_sum", 0))
+        dest_prior_mean_amount = float(stats.get("dest_prior_mean_amount", 0.0))
     else:
         one_min_ago = now - timedelta(minutes=1)
         ten_min_ago = now - timedelta(minutes=10)
@@ -153,6 +160,20 @@ def extract_features(
         known_recipient = any(t.receiver_account_id == receiver_id for t in prior_completed)
         is_new_beneficiary = 0 if known_recipient else 1
 
+        dest_completed = list(
+            db.scalars(
+                select(TransferRequest.amount_minor).where(
+                    TransferRequest.receiver_account_id == receiver_id,
+                    TransferRequest.status.in_(("POSTED", "RELEASED")),
+                )
+            ).all()
+        )
+        dest_prior_tx_count = len(dest_completed)
+        dest_prior_amount_sum = int(sum(dest_completed))
+        dest_prior_mean_amount = (
+            float(dest_prior_amount_sum) / dest_prior_tx_count if dest_prior_tx_count > 0 else 0.0
+        )
+
     amount_zscore = max(-3.0, min(20.0, (float(amount_minor) - mean) / effective_std))
 
     if simulated_hour is not None:
@@ -175,4 +196,7 @@ def extract_features(
         is_night_hour=is_night_hour,
         prior_tx_count=prior_tx_count,
         prior_mean_amount=mean,
+        dest_prior_tx_count=dest_prior_tx_count,
+        dest_prior_amount_sum=dest_prior_amount_sum,
+        dest_prior_mean_amount=dest_prior_mean_amount,
     )

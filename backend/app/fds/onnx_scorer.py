@@ -97,7 +97,7 @@ class OnnxRiskScorer:
         if cal_file.is_file():
             try:
                 loaded = json.loads(cal_file.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict) and loaded.get("method") in ("raw", "platt", "isotonic"):
+                if isinstance(loaded, dict) and loaded.get("method") in ("raw", "platt", "beta", "isotonic"):
                     self._calibrator = loaded
             except Exception:
                 self._calibrator = {"method": "raw"}
@@ -132,8 +132,9 @@ class OnnxRiskScorer:
         hour_rad = 2.0 * math.pi * hour / 24.0
         amt = float(features.amount_minor)
         prior_cnt = float(features.prior_tx_count)
-        prior_mean = float(features.prior_mean_amount) if features.prior_mean_amount > 0 else amt
-        prior_sum = prior_mean * prior_cnt
+        dest_cnt = float(getattr(features, "dest_prior_tx_count", 0))
+        dest_sum = float(getattr(features, "dest_prior_amount_sum", 0))
+        dest_mean = float(getattr(features, "dest_prior_mean_amount", 0.0))
 
         row = [
             1.0,
@@ -144,9 +145,9 @@ class OnnxRiskScorer:
             math.sin(hour_rad),
             math.cos(hour_rad),
             prior_cnt,
-            prior_cnt * 0.5,
-            math.log1p(max(0.0, prior_sum * 0.5)),
-            math.log1p(max(0.0, prior_mean)),
+            dest_cnt,
+            math.log1p(max(0.0, dest_sum)),
+            math.log1p(max(0.0, dest_mean)),
             min(100.0, max(0.0, amt / DEFAULT_TRAIN_TRANSFER_MEDIAN)),
         ]
         return np.asarray([row], dtype=np.float32)
@@ -163,11 +164,20 @@ class OnnxRiskScorer:
     def _calibrate_prob(self, raw_prob: float) -> float:
         p = max(0.0, min(1.0, float(raw_prob)))
         method = self._calibrator.get("method", "raw")
+        eps = 1e-6
         if method == "platt":
-            eps = 1e-6
             pc = min(1.0 - eps, max(eps, p))
             logit = math.log(pc / (1.0 - pc))
             z = float(self._calibrator["coef"]) * logit + float(self._calibrator["intercept"])
+            z = max(-30.0, min(30.0, z))
+            return float(1.0 / (1.0 + math.exp(-z)))
+        if method == "beta":
+            pc = min(1.0 - eps, max(eps, p))
+            z = (
+                float(self._calibrator["a"]) * math.log(pc)
+                + float(self._calibrator["b"]) * (-math.log(1.0 - pc))
+                + float(self._calibrator["intercept"])
+            )
             z = max(-30.0, min(30.0, z))
             return float(1.0 / (1.0 + math.exp(-z)))
         if method == "isotonic":
@@ -176,25 +186,42 @@ class OnnxRiskScorer:
             return float(np.clip(np.interp(p, xs, ys), 0.0, 1.0))
         return p
 
+    def _prob_to_risk_score(self, cal_prob: float) -> int:
+        """불균형 사기 확률(기저율 ~0.13%)을 운영 임계치 기준 0~100 위험 점수로 단조 매핑합니다."""
+        def _logit(x: float) -> float:
+            xc = min(1.0 - 1e-6, max(1e-6, float(x)))
+            return math.log(xc / (1.0 - xc))
+
+        base_rate = float(self._calibrator.get("base_rate", 0.0013))
+        thr_cost = max(base_rate * 1.5, float(self._calibrator.get("threshold_cost", 0.015)))
+        thr_f1 = max(thr_cost * 1.5, float(self._calibrator.get("threshold_f1", 0.15)))
+        high_p = max(thr_f1 + 0.05, 0.95)
+        anchors_x = [_logit(1e-5), _logit(base_rate), _logit(thr_cost), _logit(thr_f1), _logit(high_p)]
+        anchors_y = [0.0, 10.0, 55.0, 85.0, 99.0]
+        score = float(np.interp(_logit(cal_prob), anchors_x, anchors_y))
+        return int(round(max(0.0, min(100.0, score))))
+
     def predict_proba_detail(self, features: FeatureVector) -> dict[str, Any]:
-        """단건 추론 원본 확률, 보정 확률, 0~100 점수, 지연시간을 반환합니다."""
+        """단건 추론 원본 확률, 보정 확률, 임계치 앵커 기반 0~100 점수, 지연시간을 반환합니다."""
         vec = self._to_vector(features)
         t0 = time.perf_counter()
         outputs = self._session.run(None, {self._input_name: vec})
         self._last_latency_ms = (time.perf_counter() - t0) * 1000.0
         raw_prob = max(0.0, min(1.0, self._extract_prob(outputs)))
         cal_prob = self._calibrate_prob(raw_prob)
+        thr_cost = float(self._calibrator.get("threshold_cost", 0.015))
         return {
             "raw_prob": round(raw_prob, 6),
             "calibrated_prob": round(cal_prob, 6),
-            "score": int(round(cal_prob * 100.0)),
+            "threshold_cost": round(thr_cost, 6),
+            "score": self._prob_to_risk_score(cal_prob),
             "latency_ms": round(self._last_latency_ms, 4),
             "calibrator_method": str(self._calibrator.get("method", "raw")),
             "vector": vec,
         }
 
     def score(self, features: FeatureVector) -> int:
-        """0~100 범위의 보정된 ONNX 모델 이상거래 점수를 반환합니다."""
+        """0~100 범위의 임계치 앵커 기반 ONNX 모델 이상거래 점수를 반환합니다."""
         return int(self.predict_proba_detail(features)["score"])
 
     def explain_local(self, features: FeatureVector, *, top_k: int = 5) -> dict[str, Any]:
@@ -252,6 +279,7 @@ class OnnxRiskScorer:
             "model_file": self.model_path.name,
             "raw_prob": detail["raw_prob"],
             "calibrated_prob": detail["calibrated_prob"],
+            "threshold_cost": detail["threshold_cost"],
             "calibrator_method": detail["calibrator_method"],
             "score": detail["score"],
             "latency_ms": detail["latency_ms"],

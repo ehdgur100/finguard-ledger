@@ -75,6 +75,9 @@ class RedisFeatureStore:
     def _hist_key(self, sender_id: str) -> str:
         return f"{self.key_prefix}:hist:{sender_id}"
 
+    def _dest_hist_key(self, receiver_id: str) -> str:
+        return f"{self.key_prefix}:dest_hist:{receiver_id}"
+
     def ping(self) -> bool:
         try:
             return bool(self.client.ping())
@@ -98,13 +101,15 @@ class RedisFeatureStore:
         w_key = self._window_key(sender_id)
         b_key = self._benef_key(sender_id)
         h_key = self._hist_key(sender_id)
+        d_key = self._dest_hist_key(receiver_id)
 
         pipe = self.client.pipeline(transaction=False)
         pipe.zremrangebyscore(w_key, "-inf", cutoff_10m - 1)
         pipe.zrangebyscore(w_key, cutoff_10m, "+inf", withscores=True)
         pipe.sismember(b_key, receiver_id)
         pipe.hmget(h_key, "count", "sum", "sum_sq")
-        _, entries, is_known, hist_vals = pipe.execute()
+        pipe.hmget(d_key, "count", "sum")
+        _, entries, is_known, hist_vals, dest_vals = pipe.execute()
 
         tx_count_1m = 0
         tx_count_10m = 0
@@ -134,6 +139,10 @@ class RedisFeatureStore:
         else:
             prior_std = 0.0
 
+        dest_prior_count = int(float(dest_vals[0])) if dest_vals and dest_vals[0] is not None else 0
+        dest_prior_sum = int(float(dest_vals[1])) if dest_vals and dest_vals[1] is not None else 0
+        dest_prior_mean = float(dest_prior_sum) / dest_prior_count if dest_prior_count > 0 else 0.0
+
         return {
             "tx_count_1m": tx_count_1m,
             "tx_count_10m": tx_count_10m,
@@ -143,6 +152,9 @@ class RedisFeatureStore:
             "prior_tx_count": prior_tx_count,
             "prior_mean_amount": prior_mean,
             "prior_std_amount": prior_std,
+            "dest_prior_tx_count": dest_prior_count,
+            "dest_prior_amount_sum": dest_prior_sum,
+            "dest_prior_mean_amount": dest_prior_mean,
         }
 
     def record_transfer_attempt(
@@ -171,16 +183,19 @@ class RedisFeatureStore:
         receiver_id: str,
         amount_minor: int,
     ) -> None:
-        """POSTED/RELEASED 완료 거래를 수취인 집합과 누적 평균/분산 해시에 반영합니다."""
+        """POSTED/RELEASED 완료 거래를 수취인 집합과 누적 평균/분산 및 수취인 입금 해시에 반영합니다."""
         amt = float(amount_minor)
         b_key = self._benef_key(sender_id)
         h_key = self._hist_key(sender_id)
+        d_key = self._dest_hist_key(receiver_id)
 
         pipe = self.client.pipeline(transaction=False)
         pipe.sadd(b_key, receiver_id)
         pipe.hincrby(h_key, "count", 1)
         pipe.hincrbyfloat(h_key, "sum", amt)
         pipe.hincrbyfloat(h_key, "sum_sq", amt * amt)
+        pipe.hincrby(d_key, "count", 1)
+        pipe.hincrbyfloat(d_key, "sum", amt)
         pipe.execute()
 
     def flush_prefix(self) -> int:
