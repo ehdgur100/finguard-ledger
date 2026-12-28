@@ -84,6 +84,9 @@ def create_app(
         KAFKA_TRANSFER_TOPIC,
     )
     fds_engine = HybridFdsEngine(feature_store=feature_store, onnx_scorer=onnx_scorer)
+    from app.fds.ieee_scorer import IeeeCisScorer
+
+    ieee_scorer = IeeeCisScorer()
     broker = EventBroker()
     simulator = TrafficSimulator(session_factory=session_factory, fds_engine=fds_engine, broker=broker)
 
@@ -111,6 +114,7 @@ def create_app(
     app.state.fds_engine = fds_engine
     app.state.feature_store = feature_store
     app.state.onnx_scorer = onnx_scorer
+    app.state.ieee_scorer = ieee_scorer
     app.state.kafka_producer = kafka_producer
     app.state.event_broker = broker
     app.state.traffic_simulator = simulator

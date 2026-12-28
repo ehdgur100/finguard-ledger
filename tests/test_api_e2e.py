@@ -132,13 +132,36 @@ def test_analytics_benchmarks_endpoint(api_client):
         "phase2_explain_drift",
         "phase3_infra",
         "phase5_calibration",
+        "phase6_ieee_cis",
         "runtime_infra",
     ):
         assert key in body
     assert "db_dialect" in body["runtime_infra"]
     assert "onnx_enabled" in body["runtime_infra"]
+    assert "ieee_onnx_enabled" in body["runtime_infra"]
     if body["phase2_models"] is not None:
         assert "ulb_real_world" in body["phase2_models"]["tracks"]
     if body["phase3_infra"] is not None:
         assert "feature_lookup" in body["phase3_infra"]
+
+
+def test_ieee_cis_endpoints(api_client):
+    samples_res = api_client.get("/api/fds/ieee-samples")
+    assert samples_res.status_code == 200
+    samples = samples_res.json()
+    if not samples:
+        pytest.skip("IEEE-CIS 샘플 JSON이 아직 생성되지 않았습니다.")
+
+    assert len(samples) == 12
+    sid = samples[0]["sample_id"]
+    score_res = api_client.post("/api/fds/score-ieee-sample", json={"sample_id": sid})
+    assert score_res.status_code == 200
+    body = score_res.json()
+    assert body["sample_id"] == sid
+    assert 0.0 <= body["calibrated_prob"] <= 1.0
+    assert body["decision"] in ("APPROVE", "HOLD", "BLOCK")
+
+    miss = api_client.post("/api/fds/score-ieee-sample", json={"sample_id": "TX-MISSING"})
+    assert miss.status_code == 404
+
 

@@ -206,3 +206,32 @@ def test_calibration_metrics_and_phase5_report():
         assert exp_a["score"] >= 45
         assert exp_a["score"] > exp_n["score"]
 
+
+def test_ieee_cis_report_and_scorer():
+    """Phase 7 IEEE-CIS 리포트 무결성, ONNX 동등성 및 IeeeCisScorer 폴백/추론을 검증합니다."""
+    rep_path = ARTIFACTS_DIR / "phase6_ieee_cis_report.json"
+    if not rep_path.is_file():
+        pytest.skip("IEEE-CIS 벤치마크 아티팩트가 아직 생성되지 않았습니다.")
+
+    rep = json.loads(rep_path.read_text(encoding="utf-8"))
+    assert rep["dataset"]["total_rows"] == 590_540
+    assert rep["onnx_serving"]["parity_passed"] is True
+    assert rep["onnx_serving"]["max_abs_diff_vs_native"] < 1e-2
+    assert len(rep["models"]) >= 7
+    assert len(rep["global_top_10_shap"]) == 10
+    for m in rep["models"]:
+        assert np.isfinite(m["test_pr_auc"])
+        assert 0.0 <= m["test_pr_auc"] <= 1.0
+
+    from app.fds.ieee_scorer import IeeeCisScorer
+
+    scorer = IeeeCisScorer()
+    if scorer.available():
+        samples = scorer.list_samples()
+        assert len(samples) == 12
+        out = scorer.score_sample(samples[0]["sample_id"])
+        assert 0.0 <= out["calibrated_prob"] <= 1.0
+        assert out["decision"] in ("APPROVE", "HOLD", "BLOCK")
+        assert len(out["top_contributors"]) >= 3
+
+

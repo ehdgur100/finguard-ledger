@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { Cpu, Database, Gauge, Layers, Radio } from 'lucide-react'
-import type { BenchmarkBundle } from '../types'
+import { useEffect, useState } from 'react'
+import { Cpu, Database, Gauge, Layers, Radio, ShieldCheck } from 'lucide-react'
+import { api, decisionBadgeClass, decisionLabel } from '../api'
+import type { BenchmarkBundle, IeeeSampleItem, IeeeScoreResult } from '../types'
 
 interface BenchmarksViewProps {
   data: BenchmarkBundle | null
@@ -32,6 +33,42 @@ function psiBadgeClass(status: string): string {
 
 export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
   const [selectedTrack, setSelectedTrack] = useState<string>('ulb_real_world')
+  const [ieeeSamples, setIeeeSamples] = useState<IeeeSampleItem[]>([])
+  const [selectedIeeeId, setSelectedIeeeId] = useState<string>('')
+  const [ieeeResult, setIeeeResult] = useState<IeeeScoreResult | null>(null)
+  const [ieeeBusy, setIeeeBusy] = useState<boolean>(false)
+  const [ieeeErr, setIeeeErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    api
+      .getIeeeSamples()
+      .then((rows) => {
+        if (!alive) return
+        setIeeeSamples(rows)
+        if (rows.length > 0) setSelectedIeeeId(rows[0].sample_id)
+      })
+      .catch(() => {
+        if (alive) setIeeeSamples([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const handleScoreIeee = async () => {
+    if (!selectedIeeeId) return
+    setIeeeBusy(true)
+    setIeeeErr(null)
+    try {
+      const res = await api.scoreIeeeSample(selectedIeeeId)
+      setIeeeResult(res)
+    } catch (e) {
+      setIeeeErr(e instanceof Error ? e.message : 'IEEE-CIS 추론 실패')
+    } finally {
+      setIeeeBusy(false)
+    }
+  }
 
   if (loading && !data) {
     return (
@@ -488,6 +525,169 @@ export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
           </div>
         </section>
       )}
+
+      {data.phase6_ieee_cis && (() => {
+        const ic = data.phase6_ieee_cis!
+        const maxShapIeee = ic.global_top_10_shap[0]?.mean_abs_shap ?? 1
+        return (
+          <section className="panel">
+            <div className="panel-header wrap-header">
+              <div>
+                <h2 className="panel-title">
+                  <ShieldCheck size={15} />
+                  Phase 7: IEEE-CIS 실제 전자상거래 결제 사기 (59만 건, 시간순 분할)
+                </h2>
+                <p className="panel-sub">
+                  Vesta Corp 실거래 {ic.dataset.total_rows.toLocaleString('ko-KR')}건 (사기 {ic.dataset.total_fraud.toLocaleString('ko-KR')}건) · Identity 조인 {ic.dataset.identity_join_pct}% · 피처 {ic.dataset.feature_count}개 · ONNX p99 {ic.onnx_serving.single_p99_ms.toFixed(3)}ms
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className={psiBadgeClass(ic.drift_audit.status)}>
+                  점수 PSI {ic.drift_audit.prediction_score_psi_val_to_test.toFixed(4)} ({ic.drift_audit.status})
+                </span>
+                <span className="badge badge-ok mono">선정: {ic.best_overall_model}</span>
+              </div>
+            </div>
+
+            <div className="table-wrap">
+              <table className="data-table bench-model-table">
+                <thead>
+                  <tr>
+                    <th>모델</th>
+                    <th>보정</th>
+                    <th>VAL PR-AUC</th>
+                    <th>TEST PR-AUC</th>
+                    <th>ROC-AUC</th>
+                    <th>Rec@1%FPR</th>
+                    <th>F1</th>
+                    <th>Brier (원본→보정)</th>
+                    <th>비용/1만건 (원본→보정)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ic.models.map((row) => {
+                    const isWin = row.model === ic.best_overall_model
+                    return (
+                      <tr key={row.model} className={isWin ? 'row-winner' : ''}>
+                        <td className="mono nowrap">
+                          {row.model}
+                          {isWin && <span className="badge badge-ok" style={{ marginLeft: 6 }}>선정</span>}
+                        </td>
+                        <td><span className="badge badge-info mono">{row.calibrator_method}</span></td>
+                        <td className="mono tabular">{row.val_pr_auc.toFixed(5)}</td>
+                        <td className="mono tabular">{row.test_pr_auc.toFixed(5)}</td>
+                        <td className="mono tabular">{row.test_roc_auc.toFixed(5)}</td>
+                        <td className="mono tabular">{(row.test_recall_at_fpr_1pct * 100).toFixed(2)}%</td>
+                        <td className="mono tabular">{row.test_f1.toFixed(4)}</td>
+                        <td className="mono tabular">{row.raw_brier.toFixed(5)} → {row.cal_brier.toFixed(5)}</td>
+                        <td className="mono tabular">{row.raw_cost_per_10k.toFixed(1)} → {row.cal_cost_per_10k.toFixed(1)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="two-col-grid" style={{ padding: 14, borderTop: '1px solid var(--border-hairline)' }}>
+              <div>
+                <div className="kv-label" style={{ marginBottom: 8 }}>
+                  IEEE-CIS 전역 TreeSHAP 상위 8개 피처 ({ic.best_gbdt_model})
+                </div>
+                <div className="hbar-list">
+                  {ic.global_top_10_shap.slice(0, 8).map((item) => (
+                    <div key={item.feature} className="hbar-row">
+                      <span className="hbar-label mono">{item.feature}</span>
+                      <div className="hbar-track">
+                        <div
+                          className="hbar-fill"
+                          style={{ width: `${Math.max(2, (item.mean_abs_shap / maxShapIeee) * 100)}%` }}
+                        />
+                      </div>
+                      <span className="hbar-value mono">{item.mean_abs_shap.toFixed(4)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="subcard">
+                <div className="subcard-title">실거래 테스트 샘플 ONNX 추론 (12건)</div>
+                {ieeeErr && <div className="inline-feedback">{ieeeErr}</div>}
+                {ieeeSamples.length === 0 ? (
+                  <p className="muted-text">샘플 데이터가 로드되지 않았습니다.</p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <select
+                        id="select-ieee-sample"
+                        aria-label="IEEE-CIS 테스트 거래 선택"
+                        value={selectedIeeeId}
+                        onChange={(e) => setSelectedIeeeId(e.target.value)}
+                        style={{ flex: 1, minWidth: 200 }}
+                      >
+                        {ieeeSamples.map((s) => (
+                          <option key={s.sample_id} value={s.sample_id}>
+                            [{s.group_tag}] {s.sample_id} · ${s.amount_usd.toFixed(2)} · {s.card_network}/{s.product_cd} (실제 {s.true_fraud === 1 ? '사기' : '정상'})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        id="btn-score-ieee"
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={ieeeBusy}
+                        onClick={handleScoreIeee}
+                      >
+                        {ieeeBusy ? '추론 중...' : 'ONNX 추론'}
+                      </button>
+                    </div>
+
+                    {ieeeResult && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div className="kv-grid two-col-kv">
+                          <div className="kv-box">
+                            <div className="kv-label">판정 / 실제 라벨</div>
+                            <div className="kv-value" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                              <span className={decisionBadgeClass(ieeeResult.decision)}>
+                                {decisionLabel(ieeeResult.decision)}
+                              </span>
+                              <span className="mono">{ieeeResult.true_fraud === 1 ? '사기' : '정상'}</span>
+                            </div>
+                          </div>
+                          <div className="kv-box">
+                            <div className="kv-label">보정 확률 / 지연시간</div>
+                            <div className="kv-value mono">
+                              {(ieeeResult.calibrated_prob * 100).toFixed(2)}% / {ieeeResult.latency_ms.toFixed(3)}ms
+                            </div>
+                          </div>
+                        </div>
+                        <div className="hbar-list">
+                          {ieeeResult.top_contributors.slice(0, 5).map((c) => {
+                            const maxAbs = Math.max(...ieeeResult.top_contributors.map((x) => Math.abs(x.contribution)), 0.001)
+                            return (
+                              <div key={c.feature} className="hbar-row">
+                                <span className="hbar-label mono">{c.feature}</span>
+                                <div className="hbar-track">
+                                  <div
+                                    className={`hbar-fill ${c.contribution >= 0 ? 'danger' : 'ok'}`}
+                                    style={{ width: `${Math.max(3, (Math.abs(c.contribution) / maxAbs) * 100)}%` }}
+                                  />
+                                </div>
+                                <span className="hbar-value mono">
+                                  {c.contribution >= 0 ? `+${c.contribution.toFixed(3)}` : c.contribution.toFixed(3)}
+                                </span>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        )
+      })()}
     </div>
   )
 }

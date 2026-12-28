@@ -195,6 +195,7 @@ export interface RuntimeInfraStatus {
   redis_enabled: boolean
   kafka_enabled: boolean
   onnx_enabled: boolean
+  ieee_onnx_enabled?: boolean
   onnx_metadata?: {
     runtime: string
     model_file: string
@@ -362,6 +363,93 @@ export interface CalibrationTrackReport {
   calibrated_gbdt_pt_blend?: CalibrationBlendRow
 }
 
+export interface IeeeSampleItem {
+  sample_id: string
+  group_tag: string
+  true_fraud: number
+  amount_usd: number
+  product_cd: string
+  card_network: string
+  email_domain: string
+  device_type: string
+  cached_cal_prob: number
+}
+
+export interface IeeeScoreResult {
+  sample_id: string
+  group_tag: string
+  true_fraud: number
+  amount_usd: number
+  product_cd: string
+  card_network: string
+  email_domain: string
+  device_type: string
+  model_name: string
+  calibrator_method: string
+  raw_prob: number
+  calibrated_prob: number
+  threshold_cost: number
+  threshold_f1: number
+  decision: 'APPROVE' | 'HOLD' | 'BLOCK'
+  runtime: string
+  latency_ms: number
+  top_contributors: Array<{ feature: string; value: number; contribution: number }>
+}
+
+export interface IeeeCisReport {
+  experiment: string
+  dataset: {
+    source: string
+    total_rows: number
+    total_fraud: number
+    identity_join_pct: number
+    temporal_span_days: number
+    feature_count: number
+    splits: Record<string, { rows: number; fraud_count: number; fraud_rate_pct: number }>
+  }
+  cost_matrix: { fn_cost: number; fp_cost: number }
+  best_overall_model: string
+  best_gbdt_model: string
+  models: Array<{
+    model: string
+    calibrator_method: string
+    blend_weights?: Record<string, number>
+    val_pr_auc: number
+    test_pr_auc: number
+    test_roc_auc: number
+    test_recall_at_fpr_1pct: number
+    test_f1: number
+    raw_brier: number
+    cal_brier: number
+    raw_ece: number
+    cal_ece: number
+    raw_cost_per_10k: number
+    cal_cost_per_10k: number
+    train_time_sec: number
+  }>
+  calibration_details: Array<{
+    model: string
+    selected_method: string
+    methods: Record<string, CalibrationMethodRow>
+  }>
+  global_top_10_shap: Array<{ feature: string; mean_abs_shap: number }>
+  drift_audit: {
+    prediction_score_psi_val_to_test: number
+    status: string
+    top_feature_psis: Array<{ feature: string; psi_train_vs_test: number }>
+  }
+  onnx_serving: {
+    model_name: string
+    onnx_file: string
+    onnx_size_kb: number
+    max_abs_diff_vs_native: number
+    parity_passed: boolean
+    single_p50_ms: number
+    single_p99_ms: number
+  }
+  total_time_sec: number
+}
+
 export interface BenchmarkBundle {
   phase1_eda: Record<string, unknown> | null
   phase2_models: {
@@ -375,6 +463,7 @@ export interface BenchmarkBundle {
     method: string
     tracks: Record<string, CalibrationTrackReport>
   } | null
+  phase6_ieee_cis?: IeeeCisReport | null
   runtime_infra: RuntimeInfraStatus
 }
 

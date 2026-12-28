@@ -746,10 +746,33 @@ def _load_artifact_json(filename: str) -> dict[str, Any] | None:
         return None
 
 
+@router.get("/fds/ieee-samples")
+def list_ieee_samples(request: Request) -> list[dict[str, Any]]:
+    scorer = getattr(request.app.state, "ieee_scorer", None)
+    if scorer is None:
+        return []
+    return scorer.list_samples()
+
+
+@router.post("/fds/score-ieee-sample")
+def score_ieee_sample(body: dict[str, Any], request: Request) -> dict[str, Any]:
+    scorer = getattr(request.app.state, "ieee_scorer", None)
+    if scorer is None or not scorer.available():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="IEEE-CIS 샘플 데이터를 찾을 수 없습니다.")
+    sample_id = str(body.get("sample_id", "")).strip()
+    if not sample_id:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="sample_id가 필요합니다.")
+    try:
+        return scorer.score_sample(sample_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
 @router.get("/analytics/benchmarks")
 def get_analytics_benchmarks(request: Request) -> dict[str, Any]:
-    """Phase 1~3 저장된 실험 결과 JSON과 현재 실행 중인 인프라 상태를 함께 반환합니다."""
+    """Phase 1~7 저장된 실험 결과 JSON과 현재 실행 중인 인프라 상태를 함께 반환합니다."""
     onnx_scorer = request.app.state.onnx_scorer
+    ieee_scorer = getattr(request.app.state, "ieee_scorer", None)
     return {
         "phase1_eda": _load_artifact_json("phase1_eda_metrics.json"),
         "phase2_models": _load_artifact_json("phase2_benchmark_results.json"),
@@ -757,11 +780,13 @@ def get_analytics_benchmarks(request: Request) -> dict[str, Any]:
         "phase2_explain_drift": _load_artifact_json("phase2_explain_and_drift.json"),
         "phase3_infra": _load_artifact_json("phase3_infra_benchmark.json"),
         "phase5_calibration": _load_artifact_json("phase5_calibration_report.json"),
+        "phase6_ieee_cis": _load_artifact_json("phase6_ieee_cis_report.json"),
         "runtime_infra": {
             "db_dialect": request.app.state.engine.dialect.name,
             "redis_enabled": request.app.state.feature_store is not None,
             "kafka_enabled": request.app.state.kafka_producer is not None,
             "onnx_enabled": onnx_scorer is not None,
+            "ieee_onnx_enabled": bool(ieee_scorer is not None and ieee_scorer.onnx_loaded()),
             "onnx_metadata": onnx_scorer.metadata() if onnx_scorer is not None else None,
         },
     }

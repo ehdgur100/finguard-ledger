@@ -91,6 +91,12 @@ export const api = {
     requestJson<{ running: boolean }>('/api/simulator/stop', { method: 'POST' }),
   runScenario: (name: string) =>
     requestJson<ScenarioResult>(`/api/simulator/scenario/${name}`, { method: 'POST' }),
+  getIeeeSamples: () => requestJson<import('./types').IeeeSampleItem[]>('/api/fds/ieee-samples'),
+  scoreIeeeSample: (sample_id: string) =>
+    requestJson<import('./types').IeeeScoreResult>('/api/fds/score-ieee-sample', {
+      method: 'POST',
+      body: JSON.stringify({ sample_id }),
+    }),
   getBenchmarks: () => requestJson<import('./types').BenchmarkBundle>('/api/analytics/benchmarks'),
 }
 

@@ -197,4 +197,25 @@ docker compose down
 - 실시간 ONNX·TreeSHAP 및 수취인 이력 연동 (`backend/app/fds/features.py`, `feature_store.py`, `onnx_scorer.py`): 실제 수취인 입금 이력(`dest_prior_*`)을 SQL/Redis 양쪽에서 반영하고 운영 임계치 앵커 매핑(`_prob_to_risk_score`)을 적용해 정상(`score=1`)과 계정 탈취형(`score=98`)을 뚜렷하게 구분합니다.
 - 캘리브레이션 재실행: `PYTHONPATH=backend:. .venv/bin/python -u -m ml.training.calibration`
 
+## Phase 7: IEEE-CIS 실거래 결제 사기 트랙 (59만 건, 시간순 분할)
 
+- 데이터셋: Vesta Corp `IEEE-CIS Fraud Detection` (`590,540`건, 사기 `20,663`건 = `3.50%`, `182`일, Identity 조인 `23.84%`). 엄격한 시간순 `70/15/15` 분할과 과거 행만 참조하는 `card1`/`uid` 행동 피처, `train` 기준 `V` 피처 상위 `50`개 선별(`135`개 피처)을 적용했습니다. `pandas 3.0` `StringDtype` 판별 버그를 수정해 31개 범주형·문자열 컬럼을 복원한 결과입니다.
+- 결과 요약 (`docs/BENCHMARK-phase7-ieee-cis.md`, `docs/ADR-004-ieee-cis-real-dataset.md`):
+  - `rule_baseline` (`beta`): `TEST PR-AUC 0.06837`, `비용/1만건 19,303.9`
+  - `logistic_regression` (`platt`): `TEST PR-AUC 0.16361`, `비용/1만건 12,878.4`
+  - `pytorch_tabular_resnet` (`beta`): `TEST PR-AUC 0.40800`, `Brier 0.04949 -> 0.02535`, `비용/1만건 12,592.8`
+  - `catboost` (`beta`): `TEST PR-AUC 0.48168`, `비용/1만건 9,767.6`
+  - `lightgbm` (`beta`, 단일 ONNX): `TEST PR-AUC 0.53505`, `비용/1만건 9,002.6`, ONNX `diff=1e-06`, `p99 1.3760ms`
+  - `xgboost` (`beta`): `TEST PR-AUC 0.53967`, `비용/1만건 9,186.4`
+  - `calibrated_gbdt_blend` (`0.6 LGB + 0.4 XGB`): `TEST PR-AUC 0.54113`, `비용/1만건 8,961.7`
+  - `calibrated_gbdt_pt_blend` (`0.6 LGB + 0.3 XGB + 0.1 PT`): `TEST PR-AUC 0.54321`, `ROC-AUC 0.90872`, `비용/1만건 8,840.3`, 점수 PSI `0.0089(안정)`
+- 대시보드 연동: `BenchmarksView` 하단 Phase 7 섹션에서 모델 비교표, TreeSHAP 상위 8개, 실제 테스트 거래 12건(`GET /api/fds/ieee-samples`, `POST /api/fds/score-ieee-sample`) ONNX 추론을 제공합니다.
+
+```bash
+# IEEE-CIS 다운로드·전처리·단계별 학습 (각 단계 캐시 저장)
+.venv/bin/python -u -m ml.data.download
+.venv/bin/python -u -m ml.features.ieee_cis
+for st in base lgb xgb cb pt report; do
+  PYTHONPATH=backend:. .venv/bin/python -u -m ml.training.benchmark_ieee_cis --stage "$st"
+done
+```
