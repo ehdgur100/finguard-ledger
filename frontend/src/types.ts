@@ -37,6 +37,27 @@ export interface AccountItem {
   created_at: string
 }
 
+export interface MlExplanationContributor {
+  feature: string
+  label: string
+  value: number
+  contribution: number
+}
+
+export interface MlExplanation {
+  method: string
+  model_file: string
+  raw_prob: number
+  calibrated_prob: number
+  calibrator_method: string
+  score: number
+  iso_score?: number
+  blended_ml_score?: number
+  runtime?: string
+  latency_ms: number
+  top_contributors: MlExplanationContributor[]
+}
+
 export interface RiskAssessmentItem {
   id: string
   final_score: number
@@ -45,7 +66,8 @@ export interface RiskAssessmentItem {
   decision: 'APPROVE' | 'HOLD' | 'BLOCK'
   reason_codes: string[]
   reason_labels: string[]
-  feature_snapshot: Record<string, number>
+  feature_snapshot: Record<string, unknown>
+  ml_explanation?: MlExplanation | null
   created_at: string
 }
 
@@ -301,6 +323,44 @@ export interface Phase3InfraBenchmark {
   }
 }
 
+export interface CalibrationMethodRow {
+  val_pr_auc: number
+  val_brier_score: number
+  val_ece: number
+  val_cost_per_10k: number
+  test_pr_auc: number
+  test_roc_auc: number
+  test_brier_score: number
+  test_ece: number
+  test_f1: number
+  test_recall_at_fpr_1pct: number
+  test_cost_per_10k: number
+}
+
+export interface CalibrationBlendRow {
+  weights: Record<string, number>
+  val_pr_auc: number
+  val_brier_score: number
+  val_ece: number
+  val_cost_per_10k: number
+  test_pr_auc: number
+  test_roc_auc: number
+  test_brier_score: number
+  test_ece: number
+  test_f1: number
+  test_recall_at_fpr_1pct: number
+  test_cost_per_10k: number
+}
+
+export interface CalibrationTrackReport {
+  track: string
+  feature_count: number
+  best_calibrated_gbdt: string
+  models: Record<string, { selected_method: string; methods: Record<string, CalibrationMethodRow> }>
+  calibrated_gbdt_blend: CalibrationBlendRow
+  calibrated_gbdt_pt_blend?: CalibrationBlendRow
+}
+
 export interface BenchmarkBundle {
   phase1_eda: Record<string, unknown> | null
   phase2_models: {
@@ -310,6 +370,10 @@ export interface BenchmarkBundle {
   phase2_serving: Record<string, ServingBenchmarkRow> | null
   phase2_explain_drift: Record<string, ExplainTrackResult> | null
   phase3_infra: Phase3InfraBenchmark | null
+  phase5_calibration?: {
+    method: string
+    tracks: Record<string, CalibrationTrackReport>
+  } | null
   runtime_infra: RuntimeInfraStatus
 }
 

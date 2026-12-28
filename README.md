@@ -187,7 +187,14 @@ docker compose down
 ## Phase 4: 운영 대시보드 연동, 2단계 잠금 분리, CI
 
 - 보류 계정 잠금 분리 (`locking.py`, `service.py`): `canonical_lock_order`(사용자 계좌 `rank 0` -> 시스템 계정 `rank 1`)를 적용하고 `APPROVE` 경로에서 `SYS-SUSPENSE-HOLD` 선잠금을 제거했습니다. 재측정 결과 PostgreSQL 16 `c=8` 처리량이 `53.58 -> 74.45 TPS`(+39.0%), `c=16`이 `47.92 -> 68.36 TPS`(+42.7%)로 올랐고 p99 지연은 각각 `27.5%`, `28.7%` 줄었습니다.
-- 대시보드 벤치마크 탭 (`GET /api/analytics/benchmarks`, `BenchmarksView.tsx`): Phase 2(트랙별 7종 모델 비교표, ONNX `batch=1` 지연시간, SHAP 상위 피처, PSI 드리프트)와 Phase 3(PostgreSQL/SQLite 동시성, Redis 파이프라인, Redpanda 이벤트 처리) 결과를 운영 화면 5번째 탭에서 바로 확인할 수 있습니다.
+- 대시보드 벤치마크 탭 (`GET /api/analytics/benchmarks`, `BenchmarksView.tsx`): Phase 2(트랙별 최대 8종 모델 비교표, ONNX `batch=1` 지연시간, SHAP 상위 피처, PSI 드리프트)와 Phase 3(PostgreSQL/SQLite 동시성, Redis 파이프라인, Redpanda 이벤트 처리) 결과를 운영 화면 5번째 탭에서 바로 확인할 수 있습니다.
 - CI (`.github/workflows/ci.yml`): `main` 브랜치 푸시·PR마다 Python 3.12 `pytest`와 Node 22 프론트엔드 빌드를 자동 실행합니다.
+
+## Phase 5: 확률 캘리브레이션, 실시간 ONNX 자동 연동, 거래별 TreeSHAP
+
+- 비용·Brier 동점 타이브레이커 및 `logloss` 조기 종료: `ml/evaluation/metrics.py`에 Brier·ECE를 추가하고 `ml/training/benchmark.py`에서 `VAL PR-AUC` 동점 시 기대 비용과 Brier로 선정하도록 변경했습니다.
+- 5-fold OOF 확률 캘리브레이션 및 보정 앙상블 (`ml/training/calibration.py`): `ulb_real_world`에서 PyTorch TabularResNet Isotonic 보정으로 Brier `0.001558 -> 0.000394`(-74.7%), ECE `0.002488 -> 0.000107`(-95.7%)을 기록했고, Platt 보정 앙상블(`0.8 XGB + 0.2 PyTorch`)이 `VAL PR-AUC 0.79411 / TEST 0.80631`로 올랐습니다. `paysim_strict_pre_tx` XGBoost는 `F1 0.0000 -> 0.9947`로 정상화되었습니다.
+- 실시간 ONNX·TreeSHAP 자동 연동 (`backend/app/fds/onnx_scorer.py`, `CaseWorkbench.tsx`, `BenchmarksView.tsx`): 로컬 모델이 있으면 FastAPI 기동 시 `ONNX Runtime` + NumPy 보정기 + 거래별 Top-5 TreeSHAP 기여도를 자동 활성화해 심사 화면에 바로 표시합니다.
+- 캘리브레이션 재실행: `PYTHONPATH=backend:. .venv/bin/python -u -m ml.training.calibration`
 
 

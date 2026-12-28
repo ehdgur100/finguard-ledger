@@ -18,7 +18,7 @@ const TRACK_LABELS: Record<string, { title: string; desc: string }> = {
   },
   paysim_behavior_only: {
     title: 'PaySim 행동 피처만',
-    desc: '전액 인출 아티팩트를 뺀 13개 행동 피처 Ablation',
+    desc: '전액 인출·day_of_month를 뺀 12개 행동 피처 Ablation',
   },
 }
 
@@ -263,6 +263,84 @@ export function BenchmarksView({ data, loading }: BenchmarksViewProps) {
           </div>
         </section>
       </div>
+
+      {data.phase5_calibration?.tracks?.[activeTrackKey] && (() => {
+        const calTrack = data.phase5_calibration!.tracks[activeTrackKey]
+        const blend = calTrack.calibrated_gbdt_blend
+        const blendAll = calTrack.calibrated_gbdt_pt_blend
+        return (
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <h2 className="panel-title">Phase 5: 확률 캘리브레이션 및 보정 앙상블 (Raw vs Platt vs Isotonic)</h2>
+                <p className="panel-sub">
+                  VAL 내부 5-fold OOF Brier 기준으로 보정기 선정 · 보정 후 확률 스케일을 맞춘 GBDT 블렌드 가중치 비교
+                </p>
+              </div>
+              <span className="badge badge-ok mono">단일 보정 선정: {calTrack.best_calibrated_gbdt}</span>
+            </div>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>모델 / 조합</th>
+                    <th>선정 보정</th>
+                    <th>TEST PR-AUC</th>
+                    <th>Brier (원본 → 보정)</th>
+                    <th>ECE (원본 → 보정)</th>
+                    <th>F1 (원본 → 보정)</th>
+                    <th>비용/1만건 (원본 → 보정)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(calTrack.models).map(([mname, info]) => {
+                    const raw = info.methods.raw
+                    const sel = info.methods[info.selected_method]
+                    return (
+                      <tr key={mname}>
+                        <td className="mono nowrap">{mname}</td>
+                        <td><span className="badge badge-info mono">{info.selected_method}</span></td>
+                        <td className="mono tabular">{sel.test_pr_auc.toFixed(5)}</td>
+                        <td className="mono tabular">{raw.test_brier_score.toFixed(5)} → {sel.test_brier_score.toFixed(5)}</td>
+                        <td className="mono tabular">{raw.test_ece.toFixed(5)} → {sel.test_ece.toFixed(5)}</td>
+                        <td className="mono tabular">{raw.test_f1.toFixed(4)} → {sel.test_f1.toFixed(4)}</td>
+                        <td className="mono tabular">{raw.test_cost_per_10k.toFixed(1)} → {sel.test_cost_per_10k.toFixed(1)}</td>
+                      </tr>
+                    )
+                  })}
+                  <tr className="row-winner">
+                    <td className="mono nowrap">
+                      calibrated_gbdt_blend
+                      <span className="badge badge-ok" style={{ marginLeft: 6 }}>앙상블</span>
+                    </td>
+                    <td className="mono" style={{ fontSize: 11 }}>
+                      {Object.entries(blend.weights).filter(([, w]) => w > 0).map(([k, w]) => `${k}:${w}`).join(' ')}
+                    </td>
+                    <td className="mono tabular">{blend.test_pr_auc.toFixed(5)}</td>
+                    <td className="mono tabular">{blend.test_brier_score.toFixed(5)}</td>
+                    <td className="mono tabular">{blend.test_ece.toFixed(5)}</td>
+                    <td className="mono tabular">{blend.test_f1.toFixed(4)}</td>
+                    <td className="mono tabular">{blend.test_cost_per_10k.toFixed(1)}</td>
+                  </tr>
+                  {blendAll && (
+                    <tr>
+                      <td className="mono nowrap">calibrated_gbdt_pt_blend</td>
+                      <td className="mono" style={{ fontSize: 11 }}>
+                        {Object.entries(blendAll.weights).filter(([, w]) => w > 0).map(([k, w]) => `${k}:${w}`).join(' ')}
+                      </td>
+                      <td className="mono tabular">{blendAll.test_pr_auc.toFixed(5)}</td>
+                      <td className="mono tabular">{blendAll.test_brier_score.toFixed(5)}</td>
+                      <td className="mono tabular">{blendAll.test_ece.toFixed(5)}</td>
+                      <td className="mono tabular">{blendAll.test_f1.toFixed(4)}</td>
+                      <td className="mono tabular">{blendAll.test_cost_per_10k.toFixed(1)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )
+      })()}
 
       {servingRows.length > 0 && (
         <section className="panel">

@@ -27,6 +27,8 @@ v1은 `IsolationForest`(30%)와 정적 룰(70%) 조합이었습니다. 실제 �
 3. 비지도 보조 모델 (`IsolationForest`): 라벨이 없는 새 패턴의 보조 신호로만 사용 (단독 차단 없음).
 4. SHAP 설명 및 PSI 감시: `HOLD`/`BLOCK` 건에 한해 비동기로 Top-5 SHAP 사유를 남기고, 점수 PSI가 0.25 이상이면 재학습과 임계치 재보정을 수행합니다.
 
-## 3. 운영 유의점
-- `VAL PR-AUC`가 `1.00000`으로 동점이 날 수 있는 쉬운 트랙에서는 PR-AUC 단독 선정 대신 기대 비용(`Cost/10k`)과 Brier/캘리브레이션 지표를 타이브레이커로 함께 확인해야 합니다.
+## 3. 운영 유의점 및 Phase 5 반영 사항
+- `VAL PR-AUC` 동점 타이브레이커(`ml/training/benchmark.py`): `(round(val_pr_auc, 5), -val_expected_cost_per_10k_tx, -val_brier_score)` 순으로 선정하고 XGBoost 조기 종료 기준을 `logloss`로 바꿔 `paysim_strict_pre_tx`의 조기 종료 붕괴(`F1 0.0 -> 0.9947`)를 해소했습니다.
+- 확률 보정 및 앙상블(`ml/training/calibration.py`): `ulb_real_world`에서 Platt 보정 기반 앙상블(`0.8 XGB + 0.2 PyTorch`)이 `VAL PR-AUC 0.79411`, `TEST PR-AUC 0.80631`을 기록했고, `catboost`·`pytorch_tabular_resnet`의 ECE가 90% 이상 줄었습니다.
+- 실시간 서빙 자동 연동(`backend/app/config.py`, `backend/app/fds/onnx_scorer.py`): 로컬 `models/`에 ONNX 파일이 있으면 환경변수 없이도 자동 로드해 보정 확률과 거래별 Top-5 TreeSHAP 기여도를 `ml_explanation`으로 반환합니다. 파일이 없는 CI 환경에서는 `IsolationForest` 폴백으로 동작합니다.
 - `day_of_month` 제거 이후 `paysim_behavior_only` 점수 PSI가 `0.00656(안정)`으로 내려가 시간순 드리프트 영향이 크게 줄었습니다.

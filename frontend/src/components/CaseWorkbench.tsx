@@ -168,7 +168,12 @@ export function CaseWorkbench({ cases, onRefresh }: Props) {
                 {[
                   { label: '최종 리스크 점수 (룰 70% + ML 30%)', score: active.assessment.final_score },
                   { label: '룰 엔진 점수 (규칙 기반)', score: active.assessment.rule_score },
-                  { label: 'IsolationForest 이상치 점수 (비지도 ML)', score: active.assessment.ml_score },
+                  {
+                    label: active.assessment.ml_explanation?.runtime === 'ONNX GBDT + IsolationForest'
+                      ? `ML 점수 (ONNX 보정 ${active.assessment.ml_explanation.calibrator_method} + IsolationForest)`
+                      : 'IsolationForest 이상치 점수 (비지도 ML)',
+                    score: active.assessment.ml_score,
+                  },
                 ].map((bar) => (
                   <div key={bar.label} className="score-row">
                     <div className="score-label-row">
@@ -207,6 +212,76 @@ export function CaseWorkbench({ cases, onRefresh }: Props) {
                 </div>
               </div>
 
+              {/* Real-time per-transaction SHAP explanation */}
+              {active.assessment.ml_explanation && active.assessment.ml_explanation.top_contributors.length > 0 && (() => {
+                const exp = active.assessment.ml_explanation!
+                const maxAbs = Math.max(...exp.top_contributors.map((c) => Math.abs(c.contribution)), 0.01)
+                return (
+                  <div
+                    style={{
+                      border: '1px solid var(--border-hairline)',
+                      borderRadius: '8px',
+                      padding: '12px 14px',
+                      background: 'var(--bg-muted)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink-primary)' }}>
+                        실시간 거래별 SHAP 기여도 (Top 5)
+                      </span>
+                      <span className="mono" style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
+                        {exp.method === 'tree_shap' ? 'TreeSHAP' : exp.method} · 보정확률 {(exp.calibrated_prob * 100).toFixed(2)}% (원본 {(exp.raw_prob * 100).toFixed(2)}%) · {exp.latency_ms.toFixed(3)}ms
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {exp.top_contributors.map((c) => {
+                        const pos = c.contribution >= 0
+                        const pct = Math.max(4, (Math.abs(c.contribution) / maxAbs) * 100)
+                        return (
+                          <div
+                            key={c.feature}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'minmax(130px, 1.3fr) minmax(80px, 1fr) 76px',
+                              alignItems: 'center',
+                              gap: '10px',
+                              fontSize: '12px',
+                            }}
+                          >
+                            <span style={{ color: 'var(--ink-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {c.label} <span className="mono" style={{ color: 'var(--ink-muted)', fontSize: '11px' }}>({c.value})</span>
+                            </span>
+                            <div style={{ height: '7px', borderRadius: '4px', background: 'rgba(148,163,184,0.22)', overflow: 'hidden' }}>
+                              <div
+                                style={{
+                                  height: '100%',
+                                  width: `${pct}%`,
+                                  borderRadius: '4px',
+                                  background: pos ? 'var(--status-block)' : 'var(--status-ok)',
+                                }}
+                              />
+                            </div>
+                            <span
+                              className="mono"
+                              style={{
+                                textAlign: 'right',
+                                fontWeight: 600,
+                                color: pos ? 'var(--status-block)' : 'var(--status-ok)',
+                              }}
+                            >
+                              {pos ? '+' : ''}{c.contribution.toFixed(4)}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              })()}
+
               {/* Feature Snapshot */}
               <div>
                 <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--ink-secondary)', marginBottom: '6px' }}>
@@ -215,7 +290,7 @@ export function CaseWorkbench({ cases, onRefresh }: Props) {
                 <div className="kv-grid">
                   <div className="kv-box">
                     <div className="kv-label">1분 내 이전 송금</div>
-                    <div className="kv-value">{active.assessment.feature_snapshot.tx_count_1m ?? 0}회</div>
+                    <div className="kv-value">{Number(active.assessment.feature_snapshot.tx_count_1m ?? 0)}회</div>
                   </div>
                   <div className="kv-box">
                     <div className="kv-label">10분 누적 송금액</div>
@@ -226,7 +301,7 @@ export function CaseWorkbench({ cases, onRefresh }: Props) {
                   <div className="kv-box">
                     <div className="kv-label">금액 Z-score 이탈</div>
                     <div className="kv-value mono">
-                      {active.assessment.feature_snapshot.amount_zscore ?? 0}σ
+                      {Number(active.assessment.feature_snapshot.amount_zscore ?? 0)}σ
                     </div>
                   </div>
                   <div className="kv-box">
