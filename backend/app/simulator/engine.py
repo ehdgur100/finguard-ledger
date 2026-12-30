@@ -85,16 +85,12 @@ def _ensure_balance(
     account_id: str,
     minimum_minor: int,
     top_up_minor: int,
-) -> None:
-    """Top up demo account cleanly via double-entry DEPOSIT if depleted during repeated demos."""
+) -> bool:
+    """활성 데모 계좌의 잔액이 부족할 때만 복식부기 입금으로 보충하며, 동결 계좌는 건드리지 않습니다."""
     with session_factory() as db:
         acc = db.get(Account, account_id)
-        if acc is None:
-            return
-        if acc.status == "FROZEN":
-            set_account_freeze(
-                db, account_id=account_id, frozen=False, actor="SIMULATOR", reason="시나리오 재실행 초기화"
-            )
+        if acc is None or acc.status == "FROZEN":
+            return False
         if acc.balance_minor < minimum_minor:
             deposit(
                 db,
@@ -104,6 +100,31 @@ def _ensure_balance(
                 description="시뮬레이터 테스트 자금 충전",
                 actor="SIMULATOR",
             )
+        return True
+
+
+def _get_or_create_demo_race_account(session_factory: sessionmaker[Session]) -> str:
+    """운영자가 동결한 계좌를 해제하지 않기 위한 경합 테스트 전용 데모 계좌를 반환합니다."""
+    demo_id = "ACC-DEMO-RACE"
+    with session_factory() as db:
+        acc = db.get(Account, "ACC-1007")
+        if acc is not None and acc.status == "ACTIVE":
+            return "ACC-1007"
+        demo = db.get(Account, demo_id)
+        if demo is None:
+            db.add(
+                Account(
+                    id=demo_id,
+                    owner_name="동시성 데모 계좌",
+                    account_type="USER",
+                    balance_minor=0,
+                    version=0,
+                    status="ACTIVE",
+                    is_blacklisted=False,
+                )
+            )
+            db.commit()
+    return demo_id
 
 
 class TrafficSimulator:
@@ -124,28 +145,61 @@ class TrafficSimulator:
 
     @property
     def running(self) -> bool:
-        return self._running
+        return bool(self._running and self._task is not None and not self._task.done())
 
     def start(self) -> bool:
-        if self._running:
+        if self.running:
             return False
+        # 실행 중인 이벤트 루프를 먼저 확인해 실패 시 running 플래그가 켜지거나 미대기 코루틴이 생기지 않게 합니다.
+        loop = asyncio.get_running_loop()
         self._running = True
-        self._task = asyncio.create_task(self._loop())
+        try:
+            task = loop.create_task(self._loop())
+        except Exception:
+            self._running = False
+            self._task = None
+            raise
+        self._task = task
         self._broker.publish_threadsafe("simulator_status", {"running": True})
         return True
 
     def stop(self) -> bool:
-        if not self._running:
-            return False
+        was_active = self._running or (self._task is not None and not self._task.done())
         self._running = False
-        if self._task and not self._task.done():
-            self._task.cancel()
+        task = self._task
         self._task = None
-        self._broker.publish_threadsafe("simulator_status", {"running": False})
-        return True
+        if task is not None and not task.done():
+            task.cancel()
+        if was_active:
+            self._broker.publish_threadsafe("simulator_status", {"running": False})
+        return was_active
+
+    async def stop_async(self) -> bool:
+        was_active = self._running or (self._task is not None and not self._task.done())
+        self._running = False
+        task = self._task
+        self._task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        if was_active:
+            self._broker.publish_threadsafe("simulator_status", {"running": False})
+        return was_active
 
     def _emit_one(self) -> None:
-        sender_id, receiver_id = self._rng.sample(NORMAL_ACCOUNT_IDS, 2)
+        with self._session_factory() as db:
+            active_ids = [
+                a.id
+                for a in db.query(Account)
+                .filter(Account.id.in_(NORMAL_ACCOUNT_IDS), Account.status == "ACTIVE")
+                .all()
+            ]
+        if len(active_ids) < 2:
+            return
+        sender_id, receiver_id = self._rng.sample(active_ids, 2)
         suspicious = self._rng.random() < 0.15
         if suspicious:
             amount = self._rng.choice([2_650_000, 3_100_000, 3_450_000])
@@ -160,7 +214,8 @@ class TrafficSimulator:
             sim_hour = self._rng.randint(9, 21)
             memo = self._rng.choice(NORMAL_MEMOS)
 
-        _ensure_balance(self._session_factory, sender_id, max(amount, 1_500_000), 6_000_000)
+        if not _ensure_balance(self._session_factory, sender_id, max(amount, 1_500_000), 6_000_000):
+            return
 
         with self._session_factory() as db:
             try:
@@ -184,6 +239,8 @@ class TrafficSimulator:
         try:
             while self._running:
                 await asyncio.to_thread(self._emit_one)
+                if not self._running:
+                    break
                 await asyncio.sleep(2.5)
         except asyncio.CancelledError:
             pass
@@ -312,17 +369,13 @@ def run_scenario(
         )
 
     if scenario_name == "double_spend_race":
-        sender_id = "ACC-1007"
+        sender_id = _get_or_create_demo_race_account(session_factory)
         receiver_id = "ACC-1001"
         target_balance = 3_500_000
         amount_each = 2_500_000
         with session_factory() as db:
             acc = db.get(Account, sender_id)
             assert acc is not None
-            if acc.status == "FROZEN":
-                set_account_freeze(
-                    db, account_id=sender_id, frozen=False, actor="SIMULATOR", reason="동시성 테스트 초기화"
-                )
             if acc.balance_minor < target_balance:
                 deposit(
                     db,
@@ -350,15 +403,19 @@ def run_scenario(
                     )
                     payload = serialize_transfer_event(wdb, res)
                     broker.publish_threadsafe("transfer", payload)
-                    return "OK", payload
+                    return str(res.transfer.decision), payload
                 except InsufficientFundsError as exc:
                     return "REJECTED", str(exc)
 
         with ThreadPoolExecutor(max_workers=5) as pool:
             outcomes = list(pool.map(worker, range(1, 6)))
 
-        succeeded = [p for status, p in outcomes if status == "OK" and isinstance(p, dict)]
-        rejected = [msg for status, msg in outcomes if status == "REJECTED"]
+        approved = [p for kind, p in outcomes if kind == "APPROVE" and isinstance(p, dict)]
+        held = [p for kind, p in outcomes if kind == "HOLD" and isinstance(p, dict)]
+        blocked = [p for kind, p in outcomes if kind == "BLOCK" and isinstance(p, dict)]
+        debited = approved + held
+        all_processed = [p for kind, p in outcomes if kind != "REJECTED" and isinstance(p, dict)]
+        rejected = [msg for kind, msg in outcomes if kind == "REJECTED"]
 
         with session_factory() as db:
             end_balance = db.get(Account, sender_id).balance_minor  # type: ignore[union-attr]
@@ -368,21 +425,26 @@ def run_scenario(
             title="동시 중복송금(Double-Spend) 경합 방어",
             summary=(
                 f"초기 잔액 {start_balance:,}원 계좌에서 2,500,000원 송금 5건을 동시 요청 → "
-                f"성공 {len(succeeded)}건, 잔액부족 거절 {len(rejected)}건 (최종 잔액 {end_balance:,}원)"
+                f"승인 {len(approved)}건, 보류 {len(held)}건, FDS 차단 {len(blocked)}건, "
+                f"잔액부족 거절 {len(rejected)}건 (최종 잔액 {end_balance:,}원)"
             ),
             metrics={
                 "concurrent_requests": 5,
-                "succeeded": len(succeeded),
+                "succeeded": len(debited),
+                "approved": len(approved),
+                "held": len(held),
+                "blocked_by_fds": len(blocked),
                 "rejected_insufficient_funds": len(rejected),
+                "sender_account_id": sender_id,
                 "start_balance_minor": start_balance,
                 "end_balance_minor": end_balance,
                 "negative_balance_occurred": end_balance < 0,
             },
             highlights=[
-                "정렬된 계좌 잠금(Deadlock-Free Locking) + 낙관적 버전 검사로 경합 완벽 직렬화",
-                "잔액이 마이너스(-)로 내려가지 않고 정확히 허용 가능한 건수만 통과함",
+                "정렬된 계좌 잠금(Deadlock-Free Locking) + 낙관적 버전 검사로 경합 직렬화",
+                "잔액이 마이너스(-)로 내려가지 않고 승인·보류·차단·잔액 부족을 분리 집계함",
             ],
-            created_transfers=succeeded,
+            created_transfers=all_processed,
         )
 
     if scenario_name == "idempotency_replay":

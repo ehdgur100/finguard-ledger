@@ -44,6 +44,7 @@ class OnlineFeatureStore(Protocol):
         sender_id: str,
         receiver_id: str,
         amount_minor: int,
+        tx_id: str | None = None,
     ) -> None: ...
 
 
@@ -78,11 +79,64 @@ class RedisFeatureStore:
     def _dest_hist_key(self, receiver_id: str) -> str:
         return f"{self.key_prefix}:dest_hist:{receiver_id}"
 
+    def _completed_set_key(self) -> str:
+        return f"{self.key_prefix}:completed_tx"
+
+    def _hydrated_key(self) -> str:
+        return f"{self.key_prefix}:meta:hydrated"
+
     def ping(self) -> bool:
         try:
             return bool(self.client.ping())
         except Exception:
             return False
+
+    def is_hydrated(self) -> bool:
+        return bool(self.client.exists(self._hydrated_key()))
+
+    def mark_hydrated(self) -> None:
+        self.client.set(self._hydrated_key(), "1")
+
+    def sync_from_db(self, db: Any) -> None:
+        """빈 Redis 또는 캐시 유실 직후 DB 원장 이력에서 윈도우·누적 통계를 복구합니다."""
+        from datetime import UTC, timedelta
+        from sqlalchemy import select
+        from app.models import TransferRequest, utc_now
+
+        now = utc_now()
+        cutoff_10m = now - timedelta(minutes=10)
+        recent_rows = list(
+            db.scalars(
+                select(TransferRequest).where(
+                    TransferRequest.created_at >= cutoff_10m,
+                    TransferRequest.status != "FAILED",
+                )
+            ).all()
+        )
+        for t in recent_rows:
+            ts_ms = int(t.created_at.replace(tzinfo=UTC).timestamp() * 1000)
+            self.record_transfer_attempt(
+                sender_id=t.sender_account_id,
+                amount_minor=t.amount_minor,
+                tx_id=t.id,
+                now_ms=ts_ms,
+            )
+
+        completed_rows = list(
+            db.scalars(
+                select(TransferRequest).where(
+                    TransferRequest.status.in_(("POSTED", "RELEASED"))
+                )
+            ).all()
+        )
+        for t in completed_rows:
+            self.record_completed_transfer(
+                sender_id=t.sender_account_id,
+                receiver_id=t.receiver_account_id,
+                amount_minor=t.amount_minor,
+                tx_id=t.id,
+            )
+        self.mark_hydrated()
 
     def get_sender_window_stats(
         self,
@@ -182,8 +236,13 @@ class RedisFeatureStore:
         sender_id: str,
         receiver_id: str,
         amount_minor: int,
+        tx_id: str | None = None,
     ) -> None:
         """POSTED/RELEASED 완료 거래를 수취인 집합과 누적 평균/분산 및 수취인 입금 해시에 반영합니다."""
+        if tx_id is not None:
+            added = int(self.client.sadd(self._completed_set_key(), tx_id))
+            if added == 0:
+                return
         amt = float(amount_minor)
         b_key = self._benef_key(sender_id)
         h_key = self._hist_key(sender_id)

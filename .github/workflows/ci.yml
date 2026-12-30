@@ -19,6 +19,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
+          pip install --no-deps -e .
           pip install fastapi "uvicorn[standard]" "sqlalchemy>=2.0" "pydantic>=2.0" numpy scikit-learn pandas pyarrow joblib onnxruntime httpx pytest python-multipart
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install confluent-kafka redis
@@ -39,7 +40,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install and build frontend
+      - name: Install, lint, and build frontend
         run: |
           npm --prefix frontend ci
+          npm --prefix frontend run lint
           npm --prefix frontend run build

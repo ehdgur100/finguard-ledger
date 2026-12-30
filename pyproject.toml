@@ -40,6 +40,32 @@ infra = [
     "confluent-kafka>=2.5",
 ]
 
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = false
+packages = [
+    "app",
+    "app.api",
+    "app.fds",
+    "app.ledger",
+    "app.simulator",
+    "app.streaming",
+    "ml",
+    "ml.data",
+    "ml.evaluation",
+    "ml.features",
+    "ml.serving",
+    "ml.training",
+    "benchmarks",
+]
+
+[tool.setuptools.package-dir]
+"" = "."
+app = "backend/app"
+
 [tool.pytest.ini_options]
 pythonpath = ["backend", "."]
 testpaths = ["tests"]

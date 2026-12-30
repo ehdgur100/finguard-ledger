@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from confluent_kafka.admin import AdminClient, NewTopic
 from sqlalchemy import text
+from sqlalchemy.engine.url import make_url
 
 from app.config import SYSTEM_FUNDING_ACCOUNT_ID, SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID
 from app.database import create_db_engine, create_session_factory, init_db
@@ -28,12 +28,36 @@ from app.streaming.producer import TransferEventProducer
 import json
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-PG_URL = os.getenv(
-    "FINGUARD_TEST_PG_URL",
-    "postgresql+psycopg://finguard:finguard_dev@127.0.0.1:5432/finguard",
-)
-REDIS_URL = os.getenv("FINGUARD_TEST_REDIS_URL", "redis://127.0.0.1:6379/0")
-KAFKA_BOOTSTRAP = os.getenv("FINGUARD_TEST_KAFKA_BOOTSTRAP", "127.0.0.1:19092")
+PG_URL = os.getenv("FINGUARD_TEST_PG_URL", "").strip()
+REDIS_URL = os.getenv("FINGUARD_TEST_REDIS_URL", "redis://127.0.0.1:6379/1").strip()
+KAFKA_BOOTSTRAP = os.getenv("FINGUARD_TEST_KAFKA_BOOTSTRAP", "127.0.0.1:19092").strip()
+
+
+def _assert_safe_pg_target(pg_url: str) -> None:
+    """앱 DB(finguard)나 FINGUARD_DATABASE_URL 대상에 TRUNCATE가 실행되지 않도록 차단합니다."""
+    if not pg_url:
+        raise RuntimeError("FINGUARD_TEST_PG_URL이 설정되지 않았습니다.")
+    target = make_url(pg_url)
+    t_host = target.host or target.query.get("host", "")
+    t_port = target.port or 5432
+    t_db = target.database or ""
+    is_tmp_socket = isinstance(t_host, str) and t_host.startswith("/tmp/")
+
+    app_url_raw = os.getenv("FINGUARD_DATABASE_URL", "").strip()
+    if app_url_raw:
+        app_url = make_url(app_url_raw)
+        a_host = app_url.host or app_url.query.get("host", "")
+        a_port = app_url.port or 5432
+        a_db = app_url.database or ""
+        if (t_host, t_port, t_db) == (a_host, a_port, a_db):
+            raise RuntimeError(
+                f"안전 중단: 테스트 DB({t_db})가 FINGUARD_DATABASE_URL과 동일한 대상입니다."
+            )
+    if t_db == "finguard" and not is_tmp_socket:
+        raise RuntimeError(
+            "안전 중단: 기본 앱 DB명 'finguard'는 테스트 초기화 대상으로 허용되지 않습니다. "
+            "별도 격리 DB(예: finguard_test)를 FINGUARD_TEST_PG_URL에 지정하세요."
+        )
 
 
 def _resolve_behavior_onnx_path() -> Path:
@@ -65,6 +89,9 @@ class _StubApproveFds:
 
 
 def _pg_available() -> bool:
+    if not PG_URL:
+        return False
+    _assert_safe_pg_target(PG_URL)
     try:
         eng = create_db_engine(PG_URL)
         with eng.connect() as conn:
@@ -76,6 +103,8 @@ def _pg_available() -> bool:
 
 
 def _redis_available() -> bool:
+    if not REDIS_URL:
+        return False
     try:
         return RedisFeatureStore(REDIS_URL, key_prefix="finguard_probe").ping()
     except Exception:
@@ -83,7 +112,11 @@ def _redis_available() -> bool:
 
 
 def _kafka_available() -> bool:
+    if not KAFKA_BOOTSTRAP:
+        return False
     try:
+        from confluent_kafka.admin import AdminClient
+
         admin = AdminClient({"bootstrap.servers": KAFKA_BOOTSTRAP})
         md = admin.list_topics(timeout=2.0)
         return len(md.brokers) > 0
@@ -92,6 +125,7 @@ def _kafka_available() -> bool:
 
 
 def _reset_pg_tables(eng) -> None:
+    _assert_safe_pg_target(str(eng.url))
     init_db(eng)
     with eng.begin() as conn:
         conn.execute(
@@ -103,7 +137,10 @@ def _reset_pg_tables(eng) -> None:
         )
 
 
-@pytest.mark.skipif(not _pg_available(), reason="PostgreSQL 16 컨테이너가 실행 중이지 않습니다.")
+@pytest.mark.skipif(
+    not PG_URL or not _pg_available(),
+    reason="FINGUARD_TEST_PG_URL 미설정 또는 격리 테스트 PostgreSQL 미실행(앱 DB 보호).",
+)
 def test_postgres_row_lock_double_spend_and_deadlock_free() -> None:
     eng = create_db_engine(PG_URL)
     sf = create_session_factory(eng)
@@ -190,7 +227,10 @@ class _MixedDecisionFds:
         )
 
 
-@pytest.mark.skipif(not _pg_available(), reason="PostgreSQL 16 컨테이너가 실행 중이지 않습니다.")
+@pytest.mark.skipif(
+    not PG_URL or not _pg_available(),
+    reason="FINGUARD_TEST_PG_URL 미설정 또는 격리 테스트 PostgreSQL 미실행(앱 DB 보호).",
+)
 def test_postgres_two_phase_hold_and_resolve_deadlock_free() -> None:
     from app.ledger.service import resolve_fraud_case
     from app.models import FraudCase
@@ -348,6 +388,8 @@ def test_onnx_risk_scorer_returns_valid_score(isolated_env) -> None:
 
 @pytest.mark.skipif(not _kafka_available(), reason="Redpanda 컨테이너가 실행 중이지 않습니다.")
 def test_redpanda_produce_consume_roundtrip() -> None:
+    from confluent_kafka.admin import AdminClient, NewTopic
+
     run_id = uuid.uuid4().hex[:8]
     topic = f"finguard.test.events.{run_id}"
     group_id = f"finguard-test-grp-{run_id}"
@@ -401,3 +443,17 @@ def test_redpanda_produce_consume_roundtrip() -> None:
                 fut.result(timeout=10)
         except Exception:
             pass
+
+
+def test_pg_safety_guard_blocks_app_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FINGUARD_DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        _assert_safe_pg_target("postgresql+psycopg://finguard:finguard_dev@127.0.0.1:5432/finguard")
+    # /tmp 소켓 임시 인스턴스는 허용
+    _assert_safe_pg_target("postgresql+psycopg://audit@/finguard?host=/tmp/pg_tmp&port=57438")
+    # 별도 격리 DB명 finguard_test는 허용
+    _assert_safe_pg_target("postgresql+psycopg://finguard_test:finguard_test_dev@127.0.0.1:5432/finguard_test")
+    # FINGUARD_DATABASE_URL과 동일 대상이면 DB명과 무관하게 차단
+    monkeypatch.setenv("FINGUARD_DATABASE_URL", "postgresql+psycopg://u:p@127.0.0.1:5432/custom_app_db")
+    with pytest.raises(RuntimeError):
+        _assert_safe_pg_target("postgresql+psycopg://u:p@127.0.0.1:5432/custom_app_db")

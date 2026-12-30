@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { CheckCircle2, XCircle } from 'lucide-react'
 import { api, formatDateTime, formatKrw, statusLabel } from '../api'
 import type { FraudCaseItem } from '../types'
@@ -18,16 +18,8 @@ export function CaseWorkbench({ cases, onRefresh }: Props) {
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   const filtered = cases.filter((c) => c.status === filter)
-
-  useEffect(() => {
-    if (filtered.length === 0) {
-      setSelectedId(null)
-    } else if (!selectedId || !filtered.some((c) => c.id === selectedId)) {
-      setSelectedId(filtered[0].id)
-    }
-  }, [filter, cases, selectedId, filtered])
-
-  const active = filtered.find((c) => c.id === selectedId) ?? null
+  const active =
+    (selectedId ? filtered.find((c) => c.id === selectedId) : undefined) ?? filtered[0] ?? null
 
   const handleResolve = async (action: 'APPROVE' | 'REJECT') => {
     if (!active) return

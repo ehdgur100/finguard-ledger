@@ -172,6 +172,9 @@ class FdsConfigPatch(BaseModel):
 
     @model_validator(mode="after")
     def validate_pairs(self) -> FdsConfigPatch:
+        for field_name in self.model_fields_set:
+            if getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} 필드에 null 값은 허용되지 않습니다.")
         if (
             self.hold_threshold is not None
             and self.block_threshold is not None

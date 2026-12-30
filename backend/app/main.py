@@ -97,8 +97,15 @@ def create_app(
         if seed_on_startup:
             with session_factory() as db:
                 seed_database(db, fds_engine)
+        if feature_store is not None:
+            try:
+                if not feature_store.is_hydrated():
+                    with session_factory() as db:
+                        feature_store.sync_from_db(db)
+            except Exception:
+                pass
         yield
-        simulator.stop()
+        await simulator.stop_async()
         if kafka_producer is not None:
             kafka_producer.flush(2.0)
         eng.dispose()

@@ -53,7 +53,7 @@ export function App() {
   const [fdsConfig, setFdsConfig] = useState<FdsConfigData | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([])
   const [benchmarks, setBenchmarks] = useState<BenchmarkBundle | null>(null)
-  const [benchmarksLoading, setBenchmarksLoading] = useState(false)
+  const [benchmarksLoading, setBenchmarksLoading] = useState(true)
   const [sseConnected, setSseConnected] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
 
@@ -92,15 +92,50 @@ export function App() {
   }, [refreshCore])
 
   useEffect(() => {
-    void refreshCore()
-    void api.reconcileLedger().then(setReconciliation).catch(() => {})
-    setBenchmarksLoading(true)
+    let cancelled = false
+    void Promise.all([
+      api.getOverview(),
+      api.getAccounts(),
+      api.getTransfers(60),
+      api.getCases(),
+      api.getJournalEntries(60),
+      api.getFdsConfig(),
+      api.getAuditLogs(80),
+    ])
+      .then(([ov, accs, txs, cs, ent, cfg, logs]) => {
+        if (cancelled) return
+        setOverview(ov)
+        setAccounts(accs)
+        setTransfers(txs)
+        setCases(cs)
+        setEntries(ent)
+        setFdsConfig(cfg)
+        setAuditLogs(logs)
+        setErrorBanner(null)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setErrorBanner(err instanceof Error ? err.message : '데이터를 불러오는 중 오류가 발생했습니다.')
+      })
+    void api
+      .reconcileLedger()
+      .then((report) => {
+        if (!cancelled) setReconciliation(report)
+      })
+      .catch(() => {})
     void api
       .getBenchmarks()
-      .then(setBenchmarks)
+      .then((bundle) => {
+        if (!cancelled) setBenchmarks(bundle)
+      })
       .catch(() => {})
-      .finally(() => setBenchmarksLoading(false))
-  }, [refreshCore])
+      .finally(() => {
+        if (!cancelled) setBenchmarksLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Real-time Server-Sent Events subscription
   useEffect(() => {

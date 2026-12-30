@@ -250,6 +250,7 @@ def deposit_account(
                 AccountNotFoundError,
                 InvalidTransferError,
                 InsufficientFundsError,
+                IdempotencyConflictError,
                 OptimisticLockError,
             ),
         ):
@@ -335,10 +336,10 @@ def create_transfer(
     broker: EventBroker = Depends(get_broker),
 ) -> TransferOut:
     idem_key = (idempotency_key_header or body.idempotency_key or f"tx-{uuid.uuid4().hex}").strip()
-    if len(idem_key) < 4:
+    if len(idem_key) < 4 or len(idem_key) > 160:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Idempotency-Key는 최소 4자 이상이어야 합니다.",
+            detail="Idempotency-Key는 4자 이상 160자 이하여야 합니다.",
         )
 
     try:
@@ -367,25 +368,7 @@ def create_transfer(
         payload = serialize_transfer_event(db, res)
         broker.publish_threadsafe("transfer", payload)
 
-        # Redis 피처 스토어 갱신 (실패해도 이미 커밋된 원장 응답은 정상 반환)
-        feature_store = request.app.state.feature_store
-        if feature_store is not None:
-            try:
-                feature_store.record_transfer_attempt(
-                    sender_id=res.transfer.sender_account_id,
-                    amount_minor=res.transfer.amount_minor,
-                    tx_id=res.transfer.id,
-                )
-                if res.transfer.status == "POSTED":
-                    feature_store.record_completed_transfer(
-                        sender_id=res.transfer.sender_account_id,
-                        receiver_id=res.transfer.receiver_account_id,
-                        amount_minor=res.transfer.amount_minor,
-                    )
-            except Exception:
-                pass
-
-        # Redpanda(Kafka) 비동기 이벤트 발행
+        # Redpanda(Kafka) 비동기 이벤트 발행 (Redis 피처 스토어 갱신은 execute_transfer 커밋 직후 일괄 수행)
         producer = request.app.state.kafka_producer
         if producer is not None:
             try:
@@ -469,6 +452,7 @@ def list_cases(
 def resolve_case(
     case_id: str,
     body: CaseResolveIn,
+    request: Request,
     db: Session = Depends(get_session),
     broker: EventBroker = Depends(get_broker),
 ) -> dict[str, Any]:
@@ -480,6 +464,7 @@ def resolve_case(
             reviewer=body.reviewer,
             note=body.note,
             freeze_sender=body.freeze_sender,
+            feature_store=request.app.state.feature_store,
         )
     except (CaseNotFoundError, CaseAlreadyResolvedError, InvalidTransferError, InsufficientFundsError) as exc:
         raise _map_ledger_error(exc) from exc
@@ -676,14 +661,14 @@ def list_audit_logs(
 
 
 @router.post("/simulator/start")
-def start_simulator(simulator: TrafficSimulator = Depends(get_simulator)) -> dict[str, bool]:
+async def start_simulator(simulator: TrafficSimulator = Depends(get_simulator)) -> dict[str, bool]:
     changed = simulator.start()
     return {"running": simulator.running, "started": changed}
 
 
 @router.post("/simulator/stop")
-def stop_simulator(simulator: TrafficSimulator = Depends(get_simulator)) -> dict[str, bool]:
-    changed = simulator.stop()
+async def stop_simulator(simulator: TrafficSimulator = Depends(get_simulator)) -> dict[str, bool]:
+    changed = await simulator.stop_async()
     return {"running": simulator.running, "stopped": changed}
 
 

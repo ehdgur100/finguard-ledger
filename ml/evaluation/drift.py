@@ -24,28 +24,61 @@ def classify_psi_status(psi: float) -> str:
 
 
 def compute_psi(expected: np.ndarray, actual: np.ndarray, *, bins: int = 10, eps: float = 1e-6) -> float:
-    """학습 분포(expected)의 분위수 경계를 기준으로 실제 분포(actual)의 PSI를 계산합니다."""
+    """학습 분포(expected) 기준으로 실제 분포(actual)의 PSI를 계산합니다.
+
+    이진·저카디널리티 입력은 값별 빈도로 집계하고, 결측값과 신규값은 별도 버킷으로 분리합니다.
+    """
     exp = np.asarray(expected, dtype=np.float64)
     act = np.asarray(actual, dtype=np.float64)
-    exp = exp[np.isfinite(exp)]
-    act = act[np.isfinite(act)]
     if len(exp) == 0 or len(act) == 0:
         return 0.0
 
-    # 이진 피처나 고유값이 적은 피처는 중복 분위수 경계가 생기므로 unique로 정리합니다.
-    edges = np.unique(np.quantile(exp, np.linspace(0.0, 1.0, bins + 1)))
-    if len(edges) < 2:
+    exp_fin = exp[np.isfinite(exp)]
+    act_fin = act[np.isfinite(act)]
+    exp_miss = int(len(exp) - len(exp_fin))
+    act_miss = int(len(act) - len(act_fin))
+
+    uniq_exp = np.unique(exp_fin) if len(exp_fin) > 0 else np.array([], dtype=np.float64)
+    if len(uniq_exp) == 0 and exp_miss == 0:
         return 0.0
 
-    # 범위를 벗어난 극단값이 누락되지 않도록 양 끝 경계를 무한대로 확장합니다.
-    edges[0] = -np.inf
-    edges[-1] = np.inf
+    if len(uniq_exp) <= bins:
+        exp_counts_list: list[int] = []
+        act_counts_list: list[int] = []
+        for val in uniq_exp:
+            exp_counts_list.append(int(np.sum(exp_fin == val)))
+            act_counts_list.append(int(np.sum(act_fin == val)))
+        unseen_act = int(np.sum(~np.isin(act_fin, uniq_exp))) if len(act_fin) > 0 else 0
+        if unseen_act > 0:
+            exp_counts_list.append(0)
+            act_counts_list.append(unseen_act)
+        if exp_miss > 0 or act_miss > 0:
+            exp_counts_list.append(exp_miss)
+            act_counts_list.append(act_miss)
+        if len(exp_counts_list) < 2:
+            return 0.0
+        exp_counts = np.asarray(exp_counts_list, dtype=np.float64)
+        act_counts = np.asarray(act_counts_list, dtype=np.float64)
+    else:
+        edges = np.unique(np.quantile(exp_fin, np.linspace(0.0, 1.0, bins + 1)))
+        if len(edges) < 3:
+            lo = float(np.min(exp_fin))
+            hi = float(np.max(exp_fin))
+            if hi <= lo:
+                return 0.0
+            edges = np.linspace(lo, hi, bins + 1)
+        edges[0] = -np.inf
+        edges[-1] = np.inf
+        ec, _ = np.histogram(exp_fin, bins=edges)
+        ac, _ = np.histogram(act_fin, bins=edges)
+        exp_counts = ec.astype(np.float64)
+        act_counts = ac.astype(np.float64)
+        if exp_miss > 0 or act_miss > 0:
+            exp_counts = np.append(exp_counts, float(exp_miss))
+            act_counts = np.append(act_counts, float(act_miss))
 
-    exp_counts, _ = np.histogram(exp, bins=edges)
-    act_counts, _ = np.histogram(act, bins=edges)
-
-    exp_pct = np.clip(exp_counts / max(1, exp_counts.sum()), eps, 1.0)
-    act_pct = np.clip(act_counts / max(1, act_counts.sum()), eps, 1.0)
+    exp_pct = np.clip(exp_counts / max(1.0, float(len(exp))), eps, 1.0)
+    act_pct = np.clip(act_counts / max(1.0, float(len(act))), eps, 1.0)
     psi = float(np.sum((act_pct - exp_pct) * np.log(act_pct / exp_pct)))
     return round(max(0.0, psi), 5)
 

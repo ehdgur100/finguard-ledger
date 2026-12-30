@@ -39,8 +39,8 @@ FinGuard Ledger의 기존 데이터셋(ULB PCA 익명 28.4만 건, PaySim 시뮬
 
 ## 3. ONNX 서빙, TreeSHAP 및 PSI 드리프트 점검
 
-- ONNX 서빙 (`models/ieee_cis__lightgbm.onnx`): 크기 `4,549.89 KB`, Native 대비 최대 오차 `1e-06`, 단건 추론 `p50 0.0869ms` / `p99 1.3760ms`.
-- 전역 TreeSHAP 상위 8개 피처: `C13 (0.25371)`, `TransactionAmt (0.23983)`, `card1_prior_tx_count (0.18102)`, `card1 (0.14305)`, `C1 (0.13958)`, `D1 (0.12047)`, `card2 (0.12031)`, `V70 (0.11930)`.
-- 예측 점수 PSI (`val` vs `test`): `0.0089` (`안정`).
+- ONNX 서빙 (`models/ieee_cis__lightgbm.onnx`): 크기 `4,549.89 KB`, Native 대비 최대 오차 `1e-06`, 단건 추론 `p50 0.0727ms` / `p99 0.1700ms`.
+- 전역 TreeSHAP 상위 8개 피처 (단일 `lightgbm` 기준): `C13 (0.25371)`, `TransactionAmt (0.23983)`, `card1_prior_tx_count (0.18102)`, `card1 (0.14305)`, `C1 (0.13958)`, `D1 (0.12047)`, `card2 (0.12031)`, `V70 (0.11930)`.
+- 예측 점수 PSI (`val` vs `test`, 단일 `lightgbm` 기준): `0.0089` (`안정`).
 - 피처별 PSI (`train` vs `test`): `card1_prior_tx_count`만 `0.3375`로 높았는데, 182일 기간 동안 과거 누적 거래 수가 시간에 따라 자연스럽게 증가하기 때문입니다. 나머지 주요 피처(`C13 0.0248`, `D1 0.0225`, `C1 0.0127`, `card2 0.0081`, `TransactionAmt 0.0048`, `card1 0.0040`, `V70 0.0035`)는 모두 `0.03` 미만의 안정 구간입니다.
 - 대시보드 `BenchmarksView`에서 실제 테스트 거래 12건(`backend/app/data/sample_ieee_transactions.json`: `ProductCD`, `card4`, `P_emaildomain`, `DeviceType` 포함)의 실시간 ONNX 추론과 거래별 TreeSHAP 기여도 확인을 지원합니다.

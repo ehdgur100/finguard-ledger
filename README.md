@@ -94,8 +94,14 @@ finguard-ledger/
 
 ```bash
 uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python fastapi "uvicorn[standard]" "sqlalchemy>=2.0" "pydantic>=2.0" numpy scikit-learn httpx pytest python-multipart
+uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/pytest -v
+```
+
+ML·인프라 의존성까지 함께 설치할 때는 아래 명령을 사용합니다.
+
+```bash
+uv pip install --python .venv/bin/python -e ".[dev,ml,infra]"
 ```
 
 프론트엔드 빌드:
@@ -178,10 +184,12 @@ uv pip install --python .venv/bin/python -e ".[infra]"
 # PostgreSQL 16, Redis 7, Redpanda 기동
 docker compose up -d postgres redis redpanda
 
-# 3종 인프라 비교 벤치마크 실행
+# 3종 인프라 비교 벤치마크 실행 (별도 격리 DB 지정 필수: 앱 DB finguard 보호)
+FINGUARD_BENCH_PG_URL=postgresql+psycopg://finguard_bench:finguard_bench_dev@127.0.0.1:5432/finguard_bench \
 PYTHONPATH=backend:. .venv/bin/python -m benchmarks.infra_benchmark
 
-# 전체 테스트 (컨테이너 기동 시 Phase 3 통합 테스트까지 skip 없이 실행)
+# 전체 테스트 (별도 격리 테스트 DB 지정 시 PostgreSQL 통합 테스트까지 실행)
+FINGUARD_TEST_PG_URL=postgresql+psycopg://finguard_test:finguard_test_dev@127.0.0.1:5432/finguard_test \
 PYTHONPATH=backend:. .venv/bin/pytest -v
 
 # 컨테이너 종료
@@ -211,10 +219,10 @@ docker compose down
   - `logistic_regression` (`platt`): `TEST PR-AUC 0.16361`, `비용/1만건 12,878.4`
   - `pytorch_tabular_resnet` (`beta`): `TEST PR-AUC 0.40800`, `Brier 0.04949 -> 0.02535`, `비용/1만건 12,592.8`
   - `catboost` (`beta`): `TEST PR-AUC 0.48168`, `비용/1만건 9,767.6`
-  - `lightgbm` (`beta`, 단일 ONNX): `TEST PR-AUC 0.53505`, `비용/1만건 9,002.6`, ONNX `diff=1e-06`, `p99 1.3760ms`
+  - `lightgbm` (`beta`, 단일 ONNX): `TEST PR-AUC 0.53505`, `비용/1만건 9,002.6`, ONNX `diff=1e-06`, `p99 0.1700ms`, 단일 모델 점수 PSI `0.0089(안정)`
   - `xgboost` (`beta`): `TEST PR-AUC 0.53967`, `비용/1만건 9,186.4`
   - `calibrated_gbdt_blend` (`0.6 LGB + 0.4 XGB`): `TEST PR-AUC 0.54113`, `비용/1만건 8,961.7`
-  - `calibrated_gbdt_pt_blend` (`0.6 LGB + 0.3 XGB + 0.1 PT`): `TEST PR-AUC 0.54321`, `ROC-AUC 0.90872`, `비용/1만건 8,840.3`, 점수 PSI `0.0089(안정)`
+  - `calibrated_gbdt_pt_blend` (`0.6 LGB + 0.3 XGB + 0.1 PT`): `TEST PR-AUC 0.54321`, `ROC-AUC 0.90872`, `비용/1만건 8,840.3`
 - 대시보드 연동: `BenchmarksView` 하단 Phase 7 섹션에서 모델 비교표, TreeSHAP 상위 8개, 실제 테스트 거래 12건(`GET /api/fds/ieee-samples`, `POST /api/fds/score-ieee-sample`) ONNX 추론을 제공합니다.
 
 ```bash

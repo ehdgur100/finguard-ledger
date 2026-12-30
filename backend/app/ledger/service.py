@@ -121,12 +121,31 @@ class TransferResult:
     idempotent_replay: bool
 
 
+MIN_IDEMPOTENCY_KEY_LEN = 4
+MAX_IDEMPOTENCY_KEY_LEN = 160
+
+
+def _validate_idempotency_key(key: str) -> str:
+    cleaned = key.strip()
+    if len(cleaned) < MIN_IDEMPOTENCY_KEY_LEN or len(cleaned) > MAX_IDEMPOTENCY_KEY_LEN:
+        raise InvalidTransferError(
+            f"Idempotency-Key 길이는 {MIN_IDEMPOTENCY_KEY_LEN}~{MAX_IDEMPOTENCY_KEY_LEN}자여야 합니다."
+        )
+    return cleaned
+
+
+def _deposit_journal_key(ext_key: str) -> str:
+    digest = hashlib.sha256(ext_key.encode("utf-8")).hexdigest()
+    return f"je:deposit:{digest}"
+
+
 def compute_request_hash(
     *,
     sender_account_id: str,
     receiver_account_id: str,
     amount_minor: int,
     memo: str,
+    simulated_hour: int | None = None,
 ) -> str:
     """Compute a canonical SHA-256 hash of a transfer payload for idempotency verification."""
     canonical = json.dumps(
@@ -135,6 +154,7 @@ def compute_request_hash(
             "receiver_account_id": receiver_account_id,
             "amount_minor": int(amount_minor),
             "memo": memo or "",
+            "simulated_hour": None if simulated_hour is None else int(simulated_hour),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -270,17 +290,37 @@ def deposit(
     """Deposit funds into a user account (DEBIT SYS-FUNDING, CREDIT account)."""
     if not isinstance(amount_minor, int) or isinstance(amount_minor, bool) or amount_minor <= 0:
         raise InvalidTransferError("입금액은 양의 정수(원 단위)여야 합니다.")
+    clean_key = _validate_idempotency_key(idempotency_key)
+    journal_key = _deposit_journal_key(clean_key)
     lm = lock_manager or default_lock_manager
-    idem_ctx = lm.acquire_idempotency(f"deposit:{idempotency_key}") if use_process_locks else nullcontext()
+    idem_ctx = lm.acquire_idempotency(f"deposit:{clean_key}") if use_process_locks else nullcontext()
     acct_ctx = lm.acquire_accounts(SYSTEM_FUNDING_ACCOUNT_ID, account_id) if use_process_locks else nullcontext()
 
     with idem_ctx:
         with acct_ctx:
             _acquire_db_row_locks(db, [SYSTEM_FUNDING_ACCOUNT_ID, account_id])
             existing = db.scalar(
-                select(JournalEntry).where(JournalEntry.idempotency_key == idempotency_key)
+                select(JournalEntry).where(
+                    JournalEntry.entry_type == "DEPOSIT",
+                    JournalEntry.idempotency_key.in_((journal_key, clean_key)),
+                )
             )
             if existing is not None:
+                credit_posting = db.scalar(
+                    select(LedgerPosting).where(
+                        LedgerPosting.entry_id == existing.id,
+                        LedgerPosting.direction == "CREDIT",
+                    )
+                )
+                if (
+                    existing.reference_id != account_id
+                    or credit_posting is None
+                    or credit_posting.account_id != account_id
+                    or credit_posting.amount_minor != amount_minor
+                ):
+                    raise IdempotencyConflictError(
+                        "동일한 Idempotency-Key가 서로 다른 입금 계좌 또는 금액으로 재사용되었습니다."
+                    )
                 return existing, True
 
             account = db.get(Account, account_id)
@@ -291,7 +331,7 @@ def deposit(
 
             entry = post_journal_entry(
                 db,
-                idempotency_key=idempotency_key,
+                idempotency_key=journal_key,
                 entry_type="DEPOSIT",
                 postings=[
                     (SYSTEM_FUNDING_ACCOUNT_ID, "DEBIT", amount_minor),
@@ -306,7 +346,7 @@ def deposit(
                 actor=actor,
                 target_type="ACCOUNT",
                 target_id=account_id,
-                detail={"amount_minor": amount_minor, "entry_id": entry.id, "idempotency_key": idempotency_key},
+                detail={"amount_minor": amount_minor, "entry_id": entry.id, "idempotency_key": clean_key},
             )
             db.commit()
             return entry, False
@@ -331,15 +371,17 @@ def execute_transfer(
         raise InvalidTransferError("송금액은 양의 정수(원 단위)여야 합니다.")
     if sender_account_id == receiver_account_id:
         raise InvalidTransferError("동일한 계좌로는 송금할 수 없습니다.")
+    clean_key = _validate_idempotency_key(idempotency_key)
 
     payload_hash = compute_request_hash(
         sender_account_id=sender_account_id,
         receiver_account_id=receiver_account_id,
         amount_minor=amount_minor,
         memo=memo,
+        simulated_hour=simulated_hour,
     )
     lm = lock_manager or default_lock_manager
-    idem_ctx = lm.acquire_idempotency(idempotency_key) if use_process_locks else nullcontext()
+    idem_ctx = lm.acquire_idempotency(f"transfer:{clean_key}") if use_process_locks else nullcontext()
     # 일반 승인 경로에서는 보류 계정 잠금을 잡지 않고 사용자 계좌(rank 0)만 먼저 잠급니다.
     acct_ctx = (
         lm.acquire_accounts(sender_account_id, receiver_account_id)
@@ -351,7 +393,7 @@ def execute_transfer(
         with acct_ctx:
             _acquire_db_row_locks(db, [sender_account_id, receiver_account_id])
             existing = db.scalar(
-                select(TransferRequest).where(TransferRequest.idempotency_key == idempotency_key)
+                select(TransferRequest).where(TransferRequest.idempotency_key == clean_key)
             )
             if existing is not None:
                 if existing.request_hash != payload_hash:
@@ -404,7 +446,7 @@ def execute_transfer(
                 status = "POSTED"
                 journal_entry = post_journal_entry(
                     db,
-                    idempotency_key=f"{idempotency_key}:transfer",
+                    idempotency_key=f"je:transfer:{tx_id}",
                     entry_type="TRANSFER",
                     postings=[
                         (sender_account_id, "DEBIT", amount_minor),
@@ -425,7 +467,7 @@ def execute_transfer(
                     _acquire_db_row_locks(db, [SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID])
                     journal_entry = post_journal_entry(
                         db,
-                        idempotency_key=f"{idempotency_key}:hold",
+                        idempotency_key=f"je:hold:{tx_id}",
                         entry_type="TRANSFER_HOLD",
                         postings=[
                             (sender_account_id, "DEBIT", amount_minor),
@@ -437,7 +479,7 @@ def execute_transfer(
 
             transfer = TransferRequest(
                 id=tx_id,
-                idempotency_key=idempotency_key,
+                idempotency_key=clean_key,
                 request_hash=payload_hash,
                 sender_account_id=sender_account_id,
                 receiver_account_id=receiver_account_id,
@@ -508,6 +550,25 @@ def execute_transfer(
                 },
             )
             db.commit()
+
+            feature_store = getattr(fds_engine, "feature_store", None)
+            if feature_store is not None:
+                try:
+                    feature_store.record_transfer_attempt(
+                        sender_id=transfer.sender_account_id,
+                        amount_minor=transfer.amount_minor,
+                        tx_id=transfer.id,
+                    )
+                    if transfer.status == "POSTED":
+                        feature_store.record_completed_transfer(
+                            sender_id=transfer.sender_account_id,
+                            receiver_id=transfer.receiver_account_id,
+                            amount_minor=transfer.amount_minor,
+                            tx_id=transfer.id,
+                        )
+                except Exception:
+                    pass
+
             return TransferResult(
                 transfer=transfer,
                 assessment=assessment,
@@ -526,6 +587,7 @@ def resolve_fraud_case(
     freeze_sender: bool = False,
     lock_manager: AccountLockManager | None = None,
     use_process_locks: bool = True,
+    feature_store: Any | None = None,
 ) -> tuple[FraudCase, TransferRequest, JournalEntry]:
     """Resolve an OPEN fraud case by releasing funds to receiver or reversing back to sender."""
     if action not in ("APPROVE", "REJECT"):
@@ -560,7 +622,7 @@ def resolve_fraud_case(
         if action == "APPROVE":
             entry = post_journal_entry(
                 db,
-                idempotency_key=f"{transfer.idempotency_key}:release",
+                idempotency_key=f"je:release:{transfer.id}",
                 entry_type="HOLD_RELEASE",
                 postings=[
                     (SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID, "DEBIT", transfer.amount_minor),
@@ -574,7 +636,7 @@ def resolve_fraud_case(
         else:
             entry = post_journal_entry(
                 db,
-                idempotency_key=f"{transfer.idempotency_key}:reversal",
+                idempotency_key=f"je:reversal:{transfer.id}",
                 entry_type="HOLD_REVERSAL",
                 postings=[
                     (SYSTEM_SUSPENSE_HOLD_ACCOUNT_ID, "DEBIT", transfer.amount_minor),
@@ -619,6 +681,18 @@ def resolve_fraud_case(
             },
         )
         db.commit()
+
+        if action == "APPROVE" and feature_store is not None:
+            try:
+                feature_store.record_completed_transfer(
+                    sender_id=transfer.sender_account_id,
+                    receiver_id=transfer.receiver_account_id,
+                    amount_minor=transfer.amount_minor,
+                    tx_id=transfer.id,
+                )
+            except Exception:
+                pass
+
         return case, transfer, entry
 
 

@@ -141,6 +141,14 @@ def seed_database(db: Session, fds_engine: HybridFdsEngine) -> bool:
                 p.created_at = backdated
         db.commit()
 
+    feature_store = getattr(fds_engine, "feature_store", None)
+    if feature_store is not None:
+        try:
+            feature_store.flush_prefix()
+            feature_store.sync_from_db(db)
+        except Exception:
+            pass
+
     # Retrain ML model with normal seeded baselines
     fds_engine.retrain_from_history(db)
 

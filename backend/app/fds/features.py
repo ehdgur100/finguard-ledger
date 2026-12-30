@@ -88,6 +88,8 @@ def extract_features(
     stats = None
     if feature_store is not None:
         try:
+            if hasattr(feature_store, "is_hydrated") and not feature_store.is_hydrated():
+                feature_store.sync_from_db(db)
             stats = feature_store.get_sender_window_stats(
                 sender_id=sender_id,
                 receiver_id=receiver_id,

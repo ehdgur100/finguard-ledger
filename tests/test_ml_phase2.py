@@ -56,6 +56,11 @@ def test_psi_drift_detection():
     assert psi_shifted > 0.25
     assert classify_psi_status(psi_shifted) == "드리프트 경보"
 
+    # 이진 분포 5% -> 95% 반전 회귀 검증
+    x_bin = np.r_[np.zeros(95), np.ones(5)]
+    y_bin = 1.0 - x_bin
+    assert compute_psi(x_bin, y_bin) == pytest.approx(1.8 * np.log(19), abs=1e-4)
+
 
 def test_pytorch_fraud_classifier_probability_bounds():
     """PyTorch TabularResNet이 짧은 학습 후 (0, 1) 범위 확률을 정상 반환하는지 확인합니다."""

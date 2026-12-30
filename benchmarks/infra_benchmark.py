@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from confluent_kafka.admin import AdminClient, NewTopic
 from sqlalchemy import insert, text
+from sqlalchemy.engine.url import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -50,12 +50,39 @@ from app.streaming.producer import TransferEventProducer
 ROOT_DIR = Path(__file__).resolve().parents[1]
 ARTIFACT_PATH = ROOT_DIR / "docs" / "artifacts" / "phase3_infra_benchmark.json"
 
-PG_URL = os.getenv(
-    "FINGUARD_BENCH_PG_URL",
-    "postgresql+psycopg://finguard:finguard_dev@127.0.0.1:5432/finguard",
-)
-REDIS_URL = os.getenv("FINGUARD_BENCH_REDIS_URL", "redis://127.0.0.1:6379/0")
-KAFKA_BOOTSTRAP = os.getenv("FINGUARD_BENCH_KAFKA_BOOTSTRAP", "127.0.0.1:19092")
+PG_URL = os.getenv("FINGUARD_BENCH_PG_URL", "").strip()
+REDIS_URL = os.getenv("FINGUARD_BENCH_REDIS_URL", "redis://127.0.0.1:6379/1").strip()
+KAFKA_BOOTSTRAP = os.getenv("FINGUARD_BENCH_KAFKA_BOOTSTRAP", "127.0.0.1:19092").strip()
+
+
+def _assert_safe_pg_target(pg_url: str) -> None:
+    """앱 DB(finguard)나 FINGUARD_DATABASE_URL 대상에 TRUNCATE가 실행되지 않도록 차단합니다."""
+    if not pg_url:
+        raise RuntimeError(
+            "안전 중단: FINGUARD_BENCH_PG_URL이 설정되지 않았습니다. "
+            "별도 격리 DB(예: postgresql+psycopg://finguard_bench:finguard_bench_dev@127.0.0.1:5432/finguard_bench)를 지정하세요."
+        )
+    target = make_url(pg_url)
+    t_host = target.host or target.query.get("host", "")
+    t_port = target.port or 5432
+    t_db = target.database or ""
+    is_tmp_socket = isinstance(t_host, str) and t_host.startswith("/tmp/")
+
+    app_url_raw = os.getenv("FINGUARD_DATABASE_URL", "").strip()
+    if app_url_raw:
+        app_url = make_url(app_url_raw)
+        a_host = app_url.host or app_url.query.get("host", "")
+        a_port = app_url.port or 5432
+        a_db = app_url.database or ""
+        if (t_host, t_port, t_db) == (a_host, a_port, a_db):
+            raise RuntimeError(
+                f"안전 중단: 벤치마크 DB({t_db})가 FINGUARD_DATABASE_URL과 동일한 대상입니다."
+            )
+    if t_db == "finguard" and not is_tmp_socket:
+        raise RuntimeError(
+            "안전 중단: 기본 앱 DB명 'finguard'는 벤치마크 초기화 대상으로 허용되지 않습니다. "
+            "별도 격리 DB(예: finguard_bench)를 FINGUARD_BENCH_PG_URL에 지정하세요."
+        )
 
 
 def _percentiles(values_ms: list[float]) -> dict[str, float]:
@@ -94,6 +121,8 @@ class StubApproveFds:
 
 
 def _reset_tables(engine, is_postgres: bool) -> None:
+    if is_postgres:
+        _assert_safe_pg_target(str(engine.url))
     init_db(engine)
     if is_postgres:
         with engine.begin() as conn:
@@ -560,6 +589,8 @@ def benchmark_feature_lookup() -> dict[str, Any]:
 
 
 def benchmark_event_processing() -> dict[str, Any]:
+    from confluent_kafka.admin import AdminClient, NewTopic
+
     print("[3/3] 이벤트 처리 벤치마크 실행 중 (동기 인라인 vs Redpanda 비동기)...")
     num_events = 300
     enrichment_sleep_sec = 0.012
@@ -689,6 +720,7 @@ def benchmark_event_processing() -> dict[str, Any]:
 
 
 def main() -> None:
+    _assert_safe_pg_target(PG_URL)
     t0 = time.perf_counter()
     results = {
         "generated_at_utc": utc_now().isoformat() + "Z",

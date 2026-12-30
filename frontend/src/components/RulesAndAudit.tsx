@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { RefreshCw, Save } from 'lucide-react'
 import { api, formatDateTime } from '../api'
 import type { AuditLogItem, FdsConfigData } from '../types'
@@ -10,23 +10,24 @@ interface Props {
 }
 
 export function RulesAndAudit({ config, auditLogs, onRefresh }: Props) {
-  const [holdThreshold, setHoldThreshold] = useState('50')
-  const [blockThreshold, setBlockThreshold] = useState('80')
-  const [highAmount, setHighAmount] = useState('3000000')
-  const [velocityLimit, setVelocityLimit] = useState('3')
-  const [cumulativeLimit, setCumulativeLimit] = useState('5000000')
+  const [syncedAt, setSyncedAt] = useState<string | null>(config?.updated_at ?? null)
+  const [holdThreshold, setHoldThreshold] = useState(() => String(config?.hold_threshold ?? 50))
+  const [blockThreshold, setBlockThreshold] = useState(() => String(config?.block_threshold ?? 80))
+  const [highAmount, setHighAmount] = useState(() => String(config?.high_amount_threshold ?? 3000000))
+  const [velocityLimit, setVelocityLimit] = useState(() => String(config?.velocity_1m_limit ?? 3))
+  const [cumulativeLimit, setCumulativeLimit] = useState(() => String(config?.cumulative_10m_limit ?? 5000000))
   const [saving, setSaving] = useState(false)
   const [retraining, setRetraining] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
-  useEffect(() => {
-    if (!config) return
+  if (config && config.updated_at !== syncedAt) {
+    setSyncedAt(config.updated_at)
     setHoldThreshold(String(config.hold_threshold))
     setBlockThreshold(String(config.block_threshold))
     setHighAmount(String(config.high_amount_threshold))
     setVelocityLimit(String(config.velocity_1m_limit))
     setCumulativeLimit(String(config.cumulative_10m_limit))
-  }, [config])
+  }
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault()
